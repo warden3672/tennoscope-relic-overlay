@@ -30,11 +30,9 @@ internal sealed class Rewards:Form {
  void ReadLog(){try{
   using var f=new FileStream(log,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
   if(f.Length<offset){offset=0;carry="";CloseScreen();}f.Position=offset;
-  using var r=new StreamReader(f,System.Text.Encoding.UTF8,false,4096,true);string data=carry+r.ReadToEnd();offset=f.Position;int end=data.LastIndexOf('
-');
+  using var r=new StreamReader(f,System.Text.Encoding.UTF8,false,4096,true);string data=carry+r.ReadToEnd();offset=f.Position;int end=data.LastIndexOf('\n');
   if(end<0){carry=data.Length>65536?"":data;return;}carry=data[(end+1)..];
-  foreach(var line in data[..end].Split('
-')){
+  foreach(var line in data[..end].Split('\n')){
    if(line.Contains("OpenVoidProjectionRewardScreen")){open=true;generation++;cards=[];last=DateTime.MinValue;}
    if(line.Contains("ProjectionRewardChoice.lua: Relic reward screen shut down"))CloseScreen();
   }
