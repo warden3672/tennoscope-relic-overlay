@@ -20,7 +20,7 @@ jobs:
           miniforge-version: latest
       - name: Prepare Tesseract for Windows
         shell: bash -el {0}
-        run: conda create --yes --prefix "$RUNNER_TEMP/ocr-env" --override-channels -c conda-forge tesseract=5.5.2
+        run: conda create --yes --prefix "$RUNNER_TEMP/ocr-env" --override-channels -c conda-forge tesseract=5.5.2 libcurl
       - name: Vendor original Tesseract bundle
         shell: pwsh
         run: ./scripts/vendor-windows-tesseract.ps1
@@ -48,6 +48,31 @@ jobs:
           '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -Encoding utf8 src-tauri/overlay-build.json
           pnpm tauri build --bundles nsis --config src-tauri/overlay-build.json
           if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed' }
+      - name: Verify OCR in the built installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-ChildItem target/release/bundle/nsis -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'Installer not found' }
+          $expanded = Join-Path $env:RUNNER_TEMP 'verified-installer'
+          & 7z x $installer.FullName "-o$expanded" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract installer' }
+          $ocr = Get-ChildItem $expanded -Recurse -Filter 'tesseract.exe' -File | Select-Object -First 1
+          if (-not $ocr) { throw 'Tesseract not found in installer' }
+          $dir = $ocr.DirectoryName
+          if (-not (Test-Path (Join-Path $dir 'libcurl.dll'))) { throw 'libcurl.dll missing from installer' }
+          $oldPath = $env:PATH
+          Push-Location $dir
+          try {
+            $env:PATH = "$dir;$env:SystemRoot\System32;$env:SystemRoot"
+            & $ocr.FullName --tessdata-dir $dir --version
+            if ($LASTEXITCODE -ne 0) { throw 'Installed Tesseract failed to start' }
+            $langs = & $ocr.FullName --tessdata-dir $dir --list-langs
+            if ($LASTEXITCODE -ne 0 -or $langs -notcontains 'eng') { throw 'Installed English OCR data missing' }
+          } finally {
+            $env:PATH = $oldPath
+            Pop-Location
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: rust-reward-overlay-windows
