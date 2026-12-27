@@ -43,9 +43,6 @@ fn set_matched_rect(snapshot: &std::sync::Mutex<Option<WindowRect>>, rect: Windo
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rect);
 }
 
-pub(crate) fn publish_latest_matched_rect(rect: WindowRect) {
-    set_matched_rect(&LATEST_MATCHED_RECT, rect);
-}
 
 fn clear_matched_rect(snapshot: &std::sync::Mutex<Option<WindowRect>>) {
     *snapshot
@@ -72,17 +69,6 @@ const CARD_WIDTH: f32 = 240.0 / 1080.0;
 /// than rounding it to zero is what makes the 1920x1080 calibration reproduce exactly.
 const BLOCK_CENTRE: f32 = (478.0 + (242.0 * 3.0 + 240.0) / 2.0 - 960.0) / 1080.0;
 
-/// The four-card block, for anything that needs to sit against the cards rather than read them.
-///
-/// The overlay used to invent its own rectangle (75% of the screen wide, 56% of the way down)
-/// while this module had the cards measured to the pixel. Two independent guesses at one rectangle
-/// is why the overlay was half again as wide as the cards and about 75px below them. There is one
-/// definition now, and it is this one, because this is the one that is calibrated.
-///
-/// `BOTTOM` is the underside of the player-name row, measured at y=525 on the 2026-07-27 host
-/// screen, with a few pixels of clearance. Vertical fractions were always fractions of height, so
-/// this one needed no correction.
-pub const CARD_BLOCK_BOTTOM: f32 = 530.0 / 1080.0;
 
 /// A full squad, and the layout the fractions above are calibrated against.
 pub const MAX_CARDS: usize = 4;
@@ -504,17 +490,6 @@ pub fn ocr_crop(image: &Path) -> Result<String, &'static str> {
     run_tesseract(image, "11", None)
 }
 
-/// Kiosk label slots: `--psm 6`, one uniform block of text.
-///
-/// The deliberate counterpart to [`ocr_crop`]'s `psm 11`, not a contradiction of it. Reward
-/// title bands are mostly empty room with a possible speck, and `psm 6` calls the speck the
-/// block. Kiosk label crops are the inverse: the label fills the bottom of the crop and the
-/// card art fills the top, and bright art is a large white mass, not a speck. Under `psm 11`
-/// that mass joins the segmentation and eats any glyphs touching it; `psm 6` makes the
-/// narrower claim (one ordered block) for a one-label crop.
-pub fn ocr_crop_block(image: &Path) -> Result<String, &'static str> {
-    run_tesseract(image, "6", None)
-}
 
 fn run_tesseract(
     image: &Path,

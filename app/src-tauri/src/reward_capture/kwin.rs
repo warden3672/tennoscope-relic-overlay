@@ -328,23 +328,6 @@ pub fn decode_monitor_frame(
     })
 }
 
-/// The logical rectangle an output occupies, without decoding its pixels.
-///
-/// Used while choosing which monitor holds the game: picking a screen must not cost a full
-/// frame conversion.
-pub fn logical_rect(
-    meta: &ScreenshotMetadata,
-    origin_x: i32,
-    origin_y: i32,
-) -> Result<WindowRect, &'static str> {
-    let validated = validate(meta)?;
-    Ok(WindowRect {
-        x: origin_x,
-        y: origin_y,
-        width: validated.logical_width,
-        height: validated.logical_height,
-    })
-}
 
 // Transport
 
@@ -375,7 +358,6 @@ pub const ERR_NO_OUTPUTS: &str = "KWin reported no usable monitors";
 pub const ERR_NOT_AUTHORIZED: &str =
     "KWin screen capture was not authorized; run the installed TennoScope build";
 pub const ERR_CAPTURE_FAILED: &str = "KWin could not capture the screen";
-pub const ERR_READER_LOST: &str = "the KWin screenshot reader stopped unexpectedly";
 
 /// One compositor output: the name `CaptureScreen` expects, and where it sits.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1191,32 +1173,7 @@ mod tests {
         assert_eq!(buffer_extent(2, 2, 8), Ok((8, 16)));
     }
 
-    /// Catches physical pixel dimensions leaking into logical geometry, and catches an origin
-    /// that is clamped to zero instead of travelling with the frame.
-    #[test]
-    fn fractional_scale_reports_logical_geometry_at_a_negative_origin() {
-        let meta = ScreenshotMetadata {
-            scale: 1.25,
-            ..raw_meta(QIMAGE_FORMAT_RGBA8888, 10, 5, 40)
-        };
-        let bytes = vec![7; 200];
 
-        let frame = decode_monitor_frame(&meta, &bytes, -10, -5).expect("decodes");
-        assert_eq!(frame.image.dimensions(), (10, 5));
-        assert_eq!((frame.width, frame.height), (8, 4));
-        assert_eq!((frame.origin_x, frame.origin_y), (-10, -5));
-
-        let rect = logical_rect(&meta, -10, -5).expect("rect");
-        assert_eq!(
-            rect,
-            WindowRect {
-                x: -10,
-                y: -5,
-                width: 8,
-                height: 4,
-            }
-        );
-    }
 
     fn pending(
         name: Option<&str>,

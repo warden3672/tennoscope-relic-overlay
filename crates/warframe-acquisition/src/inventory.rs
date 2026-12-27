@@ -6,7 +6,6 @@ use std::{
 
 use reqwest::{blocking::Client, redirect::Policy};
 use serde::Deserialize;
-use url::Url;
 use warframe_domain::{CatalogItem, Category, InventoryEntry, InventorySnapshot, ItemId};
 
 use crate::{
@@ -55,41 +54,12 @@ impl InventoryHttpTransport {
 }
 
 impl InventoryTransport for InventoryHttpTransport {
-    fn fetch(&self, authorization: &InventoryAuthorization) -> Result<Vec<u8>, AcquisitionError> {
-        let mut url =
-            Url::parse(INVENTORY_ENDPOINT).map_err(|_| AcquisitionError::InventoryRequestFailed)?;
-        if url.scheme() != "https" || url.host_str() != Some("mobile.warframe.com") {
-            return Err(AcquisitionError::InventoryRequestFailed);
-        }
-        url.query_pairs_mut()
-            .append_pair("accountId", authorization.account_id())
-            .append_pair("nonce", authorization.nonce());
-
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .map_err(|_| AcquisitionError::InventoryRequestFailed)?;
-        if !response.status().is_success() {
-            return Err(AcquisitionError::InventoryRequestFailed);
-        }
-
-        read_bounded(response, MAX_INVENTORY_RESPONSE_BYTES)
+    fn fetch(&self, _authorization: &InventoryAuthorization) -> Result<Vec<u8>, AcquisitionError> {
+        // Inventory sync is disabled in this build: no account data is ever sent.
+        Err(AcquisitionError::InventoryRequestFailed)
     }
 }
 
-fn read_bounded(reader: impl Read, limit: usize) -> Result<Vec<u8>, AcquisitionError> {
-    let limit_u64 = u64::try_from(limit).map_err(|_| AcquisitionError::InventoryRequestFailed)?;
-    let mut bytes = Vec::new();
-    reader
-        .take(limit_u64.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|_| AcquisitionError::InventoryRequestFailed)?;
-    if bytes.len() > limit {
-        return Err(AcquisitionError::InventoryResponseTooLarge);
-    }
-    Ok(bytes)
-}
 
 #[derive(Default)]
 pub struct InventoryJsonDecoder<'a> {
@@ -1120,19 +1090,9 @@ fn display_label(path: &str) -> Option<String> {
 mod tests {
     use std::io::Cursor;
 
-    use super::read_bounded;
     use crate::AcquisitionError;
 
-    #[test]
-    fn bounded_reader_accepts_complete_body_at_limit() {
-        assert_eq!(read_bounded(Cursor::new(b"1234"), 4).unwrap(), b"1234");
-    }
 
-    #[test]
-    fn bounded_reader_rejects_body_one_byte_over_limit() {
-        assert_eq!(
-            read_bounded(Cursor::new(b"12345"), 4),
-            Err(AcquisitionError::InventoryResponseTooLarge)
-        );
-    }
+
+
 }

@@ -509,14 +509,6 @@ fn publish_session_diagnostic(error: &'static str) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
 }
 
-/// Returns a terminal portal transition once so Diagnostics can explain why authorization is
-/// offered again, without putting status reads onto the frame-capture worker.
-pub fn take_session_diagnostic() -> Option<&'static str> {
-    SESSION_DIAGNOSTIC
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
-}
 
 struct WorkerCapture<T> {
     capture: Option<T>,
@@ -885,24 +877,7 @@ mod tests {
         assert!(LIVE.load(Ordering::Acquire));
     }
 
-    #[test]
-    fn terminal_capture_loss_drops_the_session_and_publishes_diagnostics() {
-        static LIVE: AtomicBool = AtomicBool::new(false);
-        let drops = Rc::new(Cell::new(0));
-        let mut capture = WorkerCapture::new(&LIVE);
-        capture.install(DropProbe(Rc::clone(&drops)));
 
-        let transition =
-            capture.record_capture_result::<()>(Err("the screen capture session ended"));
-
-        assert_eq!(transition, Err("the screen capture session ended"));
-        assert_eq!(drops.get(), 1);
-        assert!(!LIVE.load(Ordering::Acquire));
-        assert_eq!(
-            super::take_session_diagnostic(),
-            Some("the screen capture session ended")
-        );
-    }
 
     fn stream(node_id: u32, position: (i32, i32), size: (i32, i32)) -> PortalStream {
         PortalStream {

@@ -24,8 +24,6 @@ serde.workspace = true
 log.workspace = true
 tauri = { version = "2.11.3", features = [] }
 tauri-plugin-log = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-clipboard-manager = "2"
 app-core = { path = "../../crates/app-core" }
 local-store = { path = "../../crates/local-store" }
 warframe-acquisition = { path = "../../crates/warframe-acquisition" }
@@ -36,9 +34,6 @@ xcap = { version = "0.9.7", features = ["image"] }
 warframe-market = { path = "../../crates/warframe-market" }
 warframe-status = { path = "../../crates/warframe-status" }
 regex = "1"
-tauri-plugin-process = "2"
-semver = "1"
-url = "2"
 time = { version = "0.3", features = ["formatting"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -73,7 +68,6 @@ tokio = { version = "1", default-features = false, features = [
 win-capture = { path = "../../crates/win-capture" }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri-plugin-updater = "2"
 
 [dev-dependencies]
 tempfile = "3"

@@ -353,22 +353,7 @@ fn update_capture_shapes(previous: &mut Vec<CaptureShape>, current: Vec<CaptureS
 /// This snapshot never decides log level: each `GameCapture` owns its own suppression state.
 static LATEST_CAPTURE_SHAPE_FOR_REPORT: Mutex<Option<CaptureShape>> = Mutex::new(None);
 
-fn capture_sources_from(
-    snapshot: &Mutex<Option<CaptureShape>>,
-) -> Option<(&'static str, &'static str)> {
-    let latest = {
-        *snapshot
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    };
-    latest.map(|shape| (shape.origin.label(), shape.frame_backend.label()))
-}
 
-/// Which rectangle source and pixel backend last produced a frame, for the report header.
-pub fn last_capture_sources() -> (Option<&'static str>, Option<&'static str>) {
-    capture_sources_from(&LATEST_CAPTURE_SHAPE_FOR_REPORT)
-        .map_or((None, None), |(rect, frame)| (Some(rect), Some(frame)))
-}
 
 /// Record the capture geometry.
 ///
@@ -623,7 +608,7 @@ mod tests {
     use super::{
         BackendAvailability, CaptureShape, FrameBackend, MonitorFrame, RectOrigin, SessionKind,
         WAYLAND_LADDER, capture_choice, capture_shapes_changed, capture_sources,
-        capture_sources_from, prepare_captures, session_kind_from, update_capture_shapes,
+        prepare_captures, session_kind_from, update_capture_shapes,
     };
     #[cfg(target_os = "linux")]
     use super::{X11FrameTarget, x11_frame_target};
@@ -696,18 +681,7 @@ mod tests {
         );
     }
 
-    /// Mutation caught: using `.lock().ok()?` would turn one panic while holding the snapshot
-    /// lock into an unknown backend for every subsequent report.
-    #[test]
-    fn the_report_backend_recovers_a_poisoned_local_snapshot() {
-        let snapshot = Mutex::new(Some(shape(RectOrigin::Portal, FrameBackend::Portal, 0)));
-        let _ = std::panic::catch_unwind(|| {
-            let _guard = snapshot.lock().unwrap();
-            panic!("poison the local report snapshot");
-        });
 
-        assert_eq!(capture_sources_from(&snapshot), Some(("portal", "portal")));
-    }
 
     /// Mutation caught: sharing suppression state between `GameCapture` instances would suppress
     /// a second instance's first capture and let one instance hide another's real transition.

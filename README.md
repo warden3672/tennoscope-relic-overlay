@@ -5,10 +5,18 @@ A standalone Windows reward overlay derived from [TennoScope](https://github.com
 ## Download and run
 
 1. Open [Windows builds](https://github.com/warden3672/tennoscope-relic-overlay/actions/workflows/relic-overlay.yml) and select a successful run on main.
-2. Under Artifacts, download **relic-values-portable-windows**. Extract both ZIP layers and run **Relic Values.exe** from the extracted folder. Keep the `tesseract` folder beside it. GitHub may require sign-in for artifact downloads.
-3. Start Relic Values. On first use, select **Enable reward overlay**. Leave it running while playing Warframe. Reward values appear automatically when the reward screen is recognized.
+2. Under Artifacts, download **relic-values-portable-windows** and extract the whole ZIP.
+3. Run `Relic Values.exe` and select **Enable reward overlay**. Borderless fullscreen is supported.
 
-The app includes its OCR runtime. Windows may download the Microsoft WebView2 runtime if it is missing. Catalog and market price retrieval require an internet connection. Rewards without a Platinum value are left unlabeled. Borderless fullscreen is supported by the original capture path.
+Microsoft Edge WebView2 Runtime is required. Catalog and price retrieval need an internet connection. A dash means no Platinum value is available.
+
+## What this build does
+
+It watches for Warframe, reads `EE.log`, captures the screen for OCR and shows public price data. It has no Windows memory reader, inventory sync or account login.
+
+## Updating
+
+There is no auto-updater. Download a newer build from the link above, close the app and replace the old folder.
 
 ## Attribution and license
 
