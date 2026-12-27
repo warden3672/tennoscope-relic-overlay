@@ -13,8 +13,18 @@ Get-ChildItem $prefix -Filter '*.dll' -File | Copy-Item -Destination $vendor
 Get-ChildItem $bin -Filter '*.dll' -File | Copy-Item -Destination $vendor -Force
 Invoke-DownloadWithRetry -Uri 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata' -OutFile (Join-Path $vendor 'eng.traineddata')
 Invoke-DownloadWithRetry -Uri 'https://raw.githubusercontent.com/tesseract-ocr/tessdata/main/osd.traineddata' -OutFile (Join-Path $vendor 'osd.traineddata')
-$probe = & (Join-Path $vendor 'tesseract.exe') --tessdata-dir $vendor --version
-if ($LASTEXITCODE -ne 0) { throw 'The vendored Tesseract does not run' }
-Write-Host $probe
-$langs = & (Join-Path $vendor 'tesseract.exe') --tessdata-dir $vendor --list-langs
-if ($LASTEXITCODE -ne 0 -or $langs -notcontains 'eng') { throw 'English OCR data is missing' }
+# Verify the packaged executable without borrowing DLLs from the build runner.
+if (-not (Test-Path (Join-Path $vendor 'libcurl.dll'))) { throw 'libcurl.dll is missing from the OCR bundle' }
+$oldPath = $env:PATH
+Push-Location $vendor
+try {
+  $env:PATH = "$vendor;$env:SystemRoot\System32;$env:SystemRoot"
+  $probe = & (Join-Path $vendor 'tesseract.exe') --tessdata-dir $vendor --version
+  if ($LASTEXITCODE -ne 0) { throw 'The vendored Tesseract does not run independently' }
+  Write-Host $probe
+  $langs = & (Join-Path $vendor 'tesseract.exe') --tessdata-dir $vendor --list-langs
+  if ($LASTEXITCODE -ne 0 -or $langs -notcontains 'eng') { throw 'English OCR data is missing' }
+} finally {
+  $env:PATH = $oldPath
+  Pop-Location
+}
