@@ -592,6 +592,19 @@ pub fn hide_kiosk_overlay(app: &tauri::AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reward_overlay_geometry_clears_reference_card_border() {
+        // Reference screenshot: card border at y=223 on a 1080p image.
+        let geometry = super::reward_overlay_geometry(1920, 1080, 0, 0, 4);
+        assert_eq!(geometry.y, 189);
+        assert_eq!(geometry.y + geometry.height as i32 / 2, 210);
+        // The visible label is centered in the transparent strip.
+        assert!(geometry.y + geometry.height as i32 / 2 + 12 < 223);
+        let scaled = super::reward_overlay_geometry(3840, 2160, 0, 0, 4);
+        assert_eq!(scaled.y, 378);
+        assert_eq!(scaled.height, 84);
+    }
+
     use super::{
         GameRectOrigin, OverlayGeometry, WindowRect, kiosk_geometry_from_sources, logical_for_gtk,
         placement_notice, preferred_game_rect,
