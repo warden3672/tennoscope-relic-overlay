@@ -26,11 +26,17 @@ jobs:
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'relic-overlay'
-          dotnet publish standalone/RelicOverlay.csproj -c Release -r win-x64 --self-contained true -o $out
+          dotnet publish standalone/RelicOverlay.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $out
           if ($LASTEXITCODE -ne 0) { throw 'Publish failed' }
           $ocr = 'C:\Program Files\Tesseract-OCR'
           if (!(Test-Path "$ocr\tesseract.exe") -or !(Test-Path "$ocr\tessdata\eng.traineddata")) { throw 'Missing Tesseract or English data' }
-          Copy-Item -LiteralPath $ocr -Destination "$out\tesseract" -Recurse
+          $dest = Join-Path $out 'tesseract'
+          New-Item -ItemType Directory -Force -Path "$dest\tessdata" | Out-Null
+          Copy-Item -LiteralPath "$ocr\tesseract.exe" -Destination $dest
+          Get-ChildItem -LiteralPath $ocr -File | Where-Object { $_.Extension -in '.dll','.txt','.md' -or $_.Name -match 'license|copyright|notice' } | Copy-Item -Destination $dest
+          Copy-Item -LiteralPath "$ocr\tessdata\eng.traineddata" -Destination "$dest\tessdata"
+          $size = (Get-ChildItem -LiteralPath $out -Recurse -File | Measure-Object Length -Sum).Sum
+          Write-Host "Uncompressed package bytes: $size"
           if (!(Test-Path "$out\RelicOverlay.exe")) { throw 'Missing application' }
       - uses: actions/upload-artifact@v4
         with:
