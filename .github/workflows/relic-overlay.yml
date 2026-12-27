@@ -1,9 +1,10 @@
-name: Standalone relic overlay
+name: Rust reward overlay preview
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'standalone/**'
+      - 'app/**'
+      - 'crates/**'
       - '.github/workflows/relic-overlay.yml'
 permissions:
   contents: read
@@ -11,35 +12,36 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v5
+      - name: Vendor original Tesseract bundle
+        shell: pwsh
+        run: ./scripts/vendor-windows-tesseract.ps1
+      - uses: pnpm/action-setup@v4
         with:
-          dotnet-version: '8.0.x'
-      - name: Install Tesseract
+          package_json_file: app/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: app/.node-version
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: overlay-windows
+      - name: Install frontend dependencies
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+      - name: Check frontend
+        working-directory: app
+        run: pnpm check
+      - name: Build Windows installer
+        working-directory: app
         shell: pwsh
         run: |
-          if (!(Test-Path 'C:\Program Files\Tesseract-OCR\tesseract.exe')) {
-            choco install tesseract --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Tesseract installation failed' }
-          }
-      - name: Publish standalone Windows app
-        shell: pwsh
-        run: |
-          $out = Join-Path $env:RUNNER_TEMP 'relic-overlay'
-          dotnet publish standalone/RelicOverlay.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -o $out
-          if ($LASTEXITCODE -ne 0) { throw 'Publish failed' }
-          $ocr = 'C:\Program Files\Tesseract-OCR'
-          if (!(Test-Path "$ocr\tesseract.exe") -or !(Test-Path "$ocr\tessdata\eng.traineddata")) { throw 'Missing Tesseract or English data' }
-          $dest = Join-Path $out 'tesseract'
-          New-Item -ItemType Directory -Force -Path "$dest\tessdata" | Out-Null
-          Copy-Item -LiteralPath "$ocr\tesseract.exe" -Destination $dest
-          Get-ChildItem -LiteralPath $ocr -File | Where-Object { $_.Extension -in '.dll','.txt','.md' -or $_.Name -match 'license|copyright|notice' } | Copy-Item -Destination $dest
-          Copy-Item -LiteralPath "$ocr\tessdata\eng.traineddata" -Destination "$dest\tessdata"
-          $size = (Get-ChildItem -LiteralPath $out -Recurse -File | Measure-Object Length -Sum).Sum
-          Write-Host "Uncompressed package bytes: $size"
-          if (!(Test-Path "$out\RelicOverlay.exe")) { throw 'Missing application' }
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -Encoding utf8 src-tauri/overlay-build.json
+          pnpm tauri build --bundles nsis --config src-tauri/overlay-build.json
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed' }
       - uses: actions/upload-artifact@v4
         with:
-          name: relic-overlay-windows-x64
-          path: ${{ runner.temp }}/relic-overlay/
+          name: rust-reward-overlay-windows
+          path: target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
