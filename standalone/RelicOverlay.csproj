@@ -7,4 +7,8 @@
     <Nullable>enable</Nullable>
     <AssemblyName>RelicOverlay</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../app/src/assets/platinum.png" LogicalName="platinum.png" />
+    <EmbeddedResource Include="../app/src/assets/ducats.png" LogicalName="ducats.png" />
+  </ItemGroup>
 </Project>
