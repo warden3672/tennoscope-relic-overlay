@@ -5,6 +5,7 @@ on:
     paths:
       - 'app/**'
       - 'crates/**'
+      - 'scripts/vendor-windows-tesseract.ps1'
       - '.github/workflows/relic-overlay.yml'
 permissions:
   contents: read
