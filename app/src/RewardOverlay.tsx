@@ -51,9 +51,9 @@ export default function RewardOverlay() {
         background: 'rgba(20, 20, 24, 0.88)', border: '1px solid rgba(168, 139, 88, 0.85)',
         borderRadius: 5, padding: '1px 0.45em', lineHeight: 1.05,
       }}>
-        <img src={platinum} alt="Platinum" style={markStyle}/>{card.platinum}
+        <img src={platinum} alt="Platinum" style={markStyle}/><span>{card.platinum}</span>
         <span aria-hidden="true" style={{ color: '#b3a080' }}>/</span>
-        <img src={ducats} alt="Ducats" style={markStyle}/>{card.ducats}
+        <img src={ducats} alt="Ducats" style={markStyle}/><span>{card.ducats}</span>
       </span>}
     </div>)}
   </main>
