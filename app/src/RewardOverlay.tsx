@@ -37,7 +37,7 @@ export default function RewardOverlay() {
 
   if (error || !view || !view.reward.cards.length) return null
 
-  const markStyle = { width: '1.15em', height: '1.15em', objectFit: 'contain' as const, flex: 'none' }
+  const markStyle = { width: 'auto', height: '0.9em', objectFit: 'contain' as const, flex: 'none' }
   return <main aria-label="Reward values" style={{
     position: 'fixed', inset: 0, background: 'transparent', pointerEvents: 'none',
     display: 'grid', gridTemplateColumns: 'repeat(' + view.reward.cards.length + ', minmax(0, 1fr))',
@@ -48,12 +48,12 @@ export default function RewardOverlay() {
       {card.platinum > 0 && <span style={{
         position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3em', whiteSpace: 'nowrap',
-        background: 'transparent', border: 'none', lineHeight: 1.05,
-        textShadow: '0 1px 2px #000, 1px 1px 3px #000',
+        background: '#18191f', border: '1px solid #90774e', borderRadius: '0.28em',
+        padding: '0.28em 0.45em', lineHeight: 1,
       }}>
-        <img src={platinum} alt="Platinum" style={markStyle}/><span>{card.platinum}</span>
-        <span aria-hidden="true" style={{ color: '#b3a080' }}>/</span>
-        <img src={ducats} alt="Ducats" style={markStyle}/><span>{card.ducats}</span>
+        <img src={platinum} alt="Platinum" style={markStyle}/><span style={{ transform: 'translateY(-0.05em)' }}>{card.platinum}p</span>
+        <span aria-hidden="true" style={{ color: '#b3a080', transform: 'translateY(-0.05em)' }}>/</span>
+        <img src={ducats} alt="Ducats" style={markStyle}/><span style={{ transform: 'translateY(-0.05em)' }}>{card.ducats}d</span>
       </span>}
     </div>)}
   </main>
