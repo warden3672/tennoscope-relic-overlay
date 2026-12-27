@@ -41,6 +41,30 @@ jobs:
       - name: Check frontend
         working-directory: app
         run: pnpm check
+      - name: Generate Platinum application icon
+        working-directory: app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Drawing
+          $source = [System.Drawing.Image]::FromFile((Resolve-Path 'src/assets/platinum.png').Path)
+          $canvas = [System.Drawing.Bitmap]::new(1024, 1024, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+          $graphics = [System.Drawing.Graphics]::FromImage($canvas)
+          try {
+            $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $scale = 960.0 / [Math]::Max($source.Width, $source.Height)
+            $width = [int][Math]::Round($source.Width * $scale)
+            $height = [int][Math]::Round($source.Height * $scale)
+            $graphics.DrawImage($source, [int]((1024 - $width) / 2), [int]((1024 - $height) / 2), $width, $height)
+            $png = Join-Path $env:RUNNER_TEMP 'platinum-icon.png'
+            $canvas.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+          } finally {
+            $graphics.Dispose()
+            $canvas.Dispose()
+            $source.Dispose()
+          }
+          pnpm tauri icon $png --output src-tauri/icons
+          if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
       - name: Build Windows installer
         working-directory: app
         shell: pwsh
