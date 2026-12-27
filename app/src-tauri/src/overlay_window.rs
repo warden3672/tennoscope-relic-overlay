@@ -17,28 +17,10 @@ pub struct WindowRect {
     pub height: u32,
 }
 
-/// Room for a wrapped reward name, the value row, a badge row and the set row at a slip's foot.
-/// The window hangs below the game's reward cards, so its extra height never covers them.
-const OVERLAY_HEIGHT: f32 = 180.0 / 1080.0;
+/// Height of the compact value strip at the top of the reward cards.
+const OVERLAY_HEIGHT: f32 = 42.0 / 1080.0;
 
-/// Place the overlay directly under the game's reward cards.
-///
-/// The rectangle comes from `reward_ocr`'s calibrated card block rather than from proportions
-/// invented here, so the overlay is exactly as wide as the cards and starts just below the
-/// player-name row. It used to be 75% of the screen wide at 56% of the height, which on a 1080p
-/// screen made it 1440px against the cards' 966 and put it ~75px too low, with columns that lined
-/// up with nothing.
-///
-/// `cards` is how many the screen is showing, because the game centres the block on that count:
-/// a three-player squad's cards sit half a pitch right of a four-player squad's. Same reason the
-/// reader takes it, and the same source, so the strip and the crops can never disagree.
-///
-/// The block is measured against window *height* and centred horizontally, which is how Warframe
-/// scales its HUD. At 16:9 that is indistinguishable from fractions of width, which is why this was
-/// width-based for so long. At 16:10 (a Steam Deck's 1280x800) the two disagree by up to 36px
-/// on a 178px card, enough to cut a title in half.
-///
-/// No clamp on the width: the point is to track the cards, and a clamp is what would break that.
+/// Align the value strip with the calibrated reward card block.
 pub fn reward_overlay_geometry(
     screen_width: u32,
     screen_height: u32,
@@ -61,7 +43,7 @@ pub fn reward_overlay_geometry(
         .unwrap_or_default();
     let y = screen_y
         + i32::try_from(
-            fraction(crate::reward_ocr::CARD_BLOCK_BOTTOM, screen_height).round() as i64,
+            fraction(350.0 / 1080.0, screen_height).round() as i64,
         )
         .unwrap_or_default();
     OverlayGeometry {
