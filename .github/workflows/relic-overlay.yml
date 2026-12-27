@@ -1,0 +1,39 @@
+name: Standalone relic overlay
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'standalone/**'
+      - '.github/workflows/relic-overlay.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install Tesseract
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'C:\Program Files\Tesseract-OCR\tesseract.exe')) {
+            choco install tesseract --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Tesseract installation failed' }
+          }
+      - name: Publish standalone Windows app
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'relic-overlay'
+          dotnet publish standalone/RelicOverlay.csproj -c Release -r win-x64 --self-contained true -o $out
+          if ($LASTEXITCODE -ne 0) { throw 'Publish failed' }
+          $ocr = 'C:\Program Files\Tesseract-OCR'
+          if (!(Test-Path "$ocr\tesseract.exe") -or !(Test-Path "$ocr\tessdata\eng.traineddata")) { throw 'Missing Tesseract or English data' }
+          Copy-Item -LiteralPath $ocr -Destination "$out\tesseract" -Recurse
+          if (!(Test-Path "$out\RelicOverlay.exe")) { throw 'Missing application' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relic-overlay-windows-x64
+          path: ${{ runner.temp }}/relic-overlay/
+          if-no-files-found: error
