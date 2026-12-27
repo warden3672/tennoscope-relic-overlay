@@ -2224,6 +2224,15 @@ pub fn run() {
                         .monitor = lifecycle;
                 }
             }
+            // Always surface the status window after initialization.
+            if let Some(window) = app.get_webview_window("main") {
+                if let Err(error) = window.show() {
+                    log::warn!("Could not show status window: {error}");
+                }
+                if let Err(error) = window.set_focus() {
+                    log::debug!("Could not focus status window: {error}");
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
