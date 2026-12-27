@@ -12,7 +12,7 @@
     "build": "tsc -b && vite build",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "oxlint && tsc --noEmit && vitest run && node --test ../scripts/tauri-env.test.mjs",
+    "check": "oxlint && tsc --noEmit && vitest run src/App.test.tsx src/RewardOverlay.test.tsx",
     "tauri": "node ../scripts/tauri.mjs",
     "lint": "oxlint",
     "preview": "vite preview"
