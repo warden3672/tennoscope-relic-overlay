@@ -13,6 +13,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          auto-activate-base: true
+          miniforge-version: latest
+      - name: Prepare Tesseract for Windows
+        shell: bash -el {0}
+        run: conda create --yes --prefix "$RUNNER_TEMP/ocr-env" --override-channels -c conda-forge tesseract=5.5.2
       - name: Vendor original Tesseract bundle
         shell: pwsh
         run: ./scripts/vendor-windows-tesseract.ps1
