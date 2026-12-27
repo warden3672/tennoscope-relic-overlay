@@ -43,7 +43,7 @@ pub fn reward_overlay_geometry(
         .unwrap_or_default();
     let y = screen_y
         + i32::try_from(
-            fraction(199.0 / 1080.0, screen_height).round() as i64,
+            fraction(189.0 / 1080.0, screen_height).round() as i64,
         )
         .unwrap_or_default();
     OverlayGeometry {
