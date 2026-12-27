@@ -1,9 +1,9 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "TennoScope",
+  "productName": "Relic Values",
   "mainBinaryName": "tennoscope",
   "version": "0.15.1",
-  "identifier": "io.github.deftera186.tennoscope",
+  "identifier": "io.github.warden3672.relicvalues",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
@@ -14,36 +14,20 @@
     "windows": [
       {
         "label": "main",
-        "title": "TennoScope: Local-first Warframe Companion",
-        "width": 1180,
-        "height": 760,
+        "title": "Relic Values",
+        "width": 420,
+        "height": 220,
         "minWidth": 360,
-        "decorations": false,
-        "resizable": true,
-        "fullscreen": false
-      },
-      {
-        "label": "reward-overlay",
-        "title": "TennoScope: Reward Advisor",
-        "url": "/overlay",
-        "width": 1100,
-        "height": 190,
-        "visible": false,
-        "transparent": true,
-        "decorations": false,
-        "alwaysOnTop": true,
-        "focus": false,
-        "focusable": false,
-        "skipTaskbar": true,
+        "decorations": true,
         "resizable": false,
         "fullscreen": false
       },
       {
-        "label": "kiosk-overlay",
-        "title": "TennoScope: Ducat Kiosk",
-        "url": "/kiosk",
-        "width": 1920,
-        "height": 1080,
+        "label": "reward-overlay",
+        "title": "Relic Values Overlay",
+        "url": "/overlay",
+        "width": 1100,
+        "height": 42,
         "visible": false,
         "transparent": true,
         "decorations": false,
@@ -72,8 +56,8 @@
     "licenseFile": "../../LICENSE",
     "homepage": "https://github.com/Deftera186/tennoscope",
     "publisher": "Deftera186",
-    "shortDescription": "Local-first Warframe collection and relic companion",
-    "longDescription": "TennoScope reads a running Warframe process without modifying it and keeps a local copy of your collection. When a relic cracks it recognises the rewards on screen and prices them in platinum and ducats from warframe.market, counting only sellers who are online. No account, no telemetry, no Overwolf.",
+    "shortDescription": "Automatic Warframe relic reward prices",
+    "longDescription": "A compact reward overlay showing Platinum and Ducat values.",
     "resources": {
       "../../LICENSE": "LICENSE",
       "../../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
