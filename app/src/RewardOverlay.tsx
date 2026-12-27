@@ -37,21 +37,24 @@ export default function RewardOverlay() {
 
   if (error || !view || !view.reward.cards.length) return null
 
+  const markStyle = { width: '1.15em', height: '1.15em', objectFit: 'contain' as const, flex: 'none' }
   return <main aria-label="Reward values" style={{
     position: 'fixed', inset: 0, background: 'transparent', pointerEvents: 'none',
     display: 'grid', gridTemplateColumns: 'repeat(' + view.reward.cards.length + ', minmax(0, 1fr))',
-    fontFamily: 'Segoe UI, sans-serif', fontWeight: 700, fontSize: 'clamp(10px, 42vh, 24px)',
-    color: '#fff', textShadow: '0 1px 2px #000, 1px 1px 3px #000',
+    fontFamily: 'Segoe UI, sans-serif', fontWeight: 700, fontSize: 'clamp(10px, 41vh, 20px)',
+    color: '#f2f1ed',
   }}>
     {view.reward.cards.map((card, index) => <div key={card.name + index} style={{ position: 'relative', minWidth: 0 }}>
-      <span style={{ position: 'absolute', left: '26%', top: '50%', transform: 'translate(-50%, -50%)', display: 'flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap' }}>
-        <img src={platinum} alt="Platinum" style={{ width: '1em', height: '1em', objectFit: 'contain' }}/>
-        {card.platinum > 0 ? card.platinum + 'p' : '—p'}
-      </span>
-      <span style={{ position: 'absolute', left: '75%', top: '50%', transform: 'translate(-50%, -50%)', display: 'flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap' }}>
-        <img src={ducats} alt="Ducats" style={{ width: '1em', height: '1em', objectFit: 'contain' }}/>
-        {card.ducats + 'd'}
-      </span>
+      {card.platinum > 0 && <span style={{
+        position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3em', whiteSpace: 'nowrap',
+        background: 'rgba(20, 20, 24, 0.88)', border: '1px solid rgba(168, 139, 88, 0.85)',
+        borderRadius: 5, padding: '1px 0.45em', lineHeight: 1.05,
+      }}>
+        <img src={platinum} alt="Platinum" style={markStyle}/>{card.platinum}
+        <span aria-hidden="true" style={{ color: '#b3a080' }}>/</span>
+        <img src={ducats} alt="Ducats" style={markStyle}/>{card.ducats}
+      </span>}
     </div>)}
   </main>
 }
