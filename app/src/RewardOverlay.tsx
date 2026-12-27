@@ -48,8 +48,8 @@ export default function RewardOverlay() {
       {card.platinum > 0 && <span style={{
         position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3em', whiteSpace: 'nowrap',
-        background: 'rgba(20, 20, 24, 0.88)', border: '1px solid rgba(168, 139, 88, 0.85)',
-        borderRadius: 5, padding: '1px 0.45em', lineHeight: 1.05,
+        background: 'transparent', border: 'none', lineHeight: 1.05,
+        textShadow: '0 1px 2px #000, 1px 1px 3px #000',
       }}>
         <img src={platinum} alt="Platinum" style={markStyle}/><span>{card.platinum}</span>
         <span aria-hidden="true" style={{ color: '#b3a080' }}>/</span>
