@@ -8,6 +8,8 @@ internal static class Program {
  [STAThread] static void Main(){ApplicationConfiguration.Initialize();Application.Run(new Rewards());}
 }
 internal sealed class Rewards:Form {
+ static Bitmap IconImage(string name){using var s=typeof(Rewards).Assembly.GetManifestResourceStream(name)!;using var image=new Bitmap(s);return new Bitmap(image);}
+ static readonly Bitmap PlatIcon=IconImage("platinum.png"), DucIcon=IconImage("ducats.png");
  readonly System.Windows.Forms.Timer timer=new(){Interval=400};
  readonly NotifyIcon tray=new(){Icon=SystemIcons.Application,Text="Relic values",Visible=true};
  readonly HttpClient http=new(){Timeout=TimeSpan.FromSeconds(12)};
@@ -103,8 +105,8 @@ internal sealed class Rewards:Form {
   using var format=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center};using var shadow=new SolidBrush(Color.FromArgb(230,12,17,24));
   for(int i=0;i<cards.Length;i++){string name=cards[i],p=prices.TryGetValue(name,out var price)&&price.Value.HasValue?price.Value.Value+"p":"—p";
    string d=catalog.TryGetValue(name,out int ducats)?ducats+"d":"—d";float x=left+i*pitch,y=h*390f/1080;
-   Draw("◈ "+p,x+width*.26f,y,Color.White);Draw("⬡ "+d,x+width*.75f,y,Color.FromArgb(232,188,105));}
-  void Draw(string text,float x,float y,Color color){using var brush=new SolidBrush(color);e.Graphics.DrawString(text,font,shadow,new PointF(x+1,y+2),format);e.Graphics.DrawString(text,font,brush,new PointF(x,y),format);}
+   Draw(p,x+width*.26f,y,Color.White,PlatIcon);Draw(d,x+width*.75f,y,Color.FromArgb(232,188,105),DucIcon);}
+  void Draw(string text,float x,float y,Color color,Bitmap icon){using var brush=new SolidBrush(color);float size=Math.Max(10,h*.019f),tw=e.Graphics.MeasureString(text,font).Width;float left=x-(size+3+tw)/2;e.Graphics.DrawImage(icon,left,y-size/2,size,size);float tx=left+size+3+tw/2;e.Graphics.DrawString(text,font,shadow,new PointF(tx+1,y+2),format);e.Graphics.DrawString(text,font,brush,new PointF(tx,y),format);}
  }
  [StructLayout(LayoutKind.Sequential)] struct Rect{public int Left,Top,Right,Bottom;}
  [StructLayout(LayoutKind.Sequential)] struct Pt{public int X,Y;}
