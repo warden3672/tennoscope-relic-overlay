@@ -15,20 +15,21 @@ describe('reward values overlay', () => {
   })
   afterEach(cleanup)
 
-  it('shows only the two values for each reward', async () => {
+  it('shows combined currency marks only on priced rewards, preserving card positions', async () => {
     backend.getView.mockResolvedValue({ reward: { cards: [
       { name: 'First', platinum: 12, ducats: 15 },
       { name: 'Second', platinum: 25, ducats: 100 },
-      { name: 'Third', platinum: 0, ducats: 45 },
+      { name: 'Forma Blueprint', platinum: 0, ducats: 0 },
       { name: 'Fourth', platinum: 8, ducats: 15 },
     ] } })
     render(<RewardOverlay />)
-    expect(await screen.findByRole('main', { name: 'Reward values' })).toBeInTheDocument()
-    expect(screen.getAllByAltText('Platinum')).toHaveLength(4)
-    expect(screen.getAllByAltText('Ducats')).toHaveLength(4)
-    expect(screen.getByText('12p')).toBeInTheDocument()
-    expect(screen.getByText('100d')).toBeInTheDocument()
-    expect(screen.getByText('—p')).toBeInTheDocument()
+    const overlay = await screen.findByRole('main', { name: 'Reward values' })
+    expect(screen.getAllByAltText('Platinum')).toHaveLength(3)
+    expect(screen.getAllByAltText('Ducats')).toHaveLength(3)
+    expect(screen.getByText('12')).toBeInTheDocument()
+    expect(screen.getByText('100')).toBeInTheDocument()
+    expect(overlay.children).toHaveLength(4)
+    expect(overlay.children[2]).toBeEmptyDOMElement()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
