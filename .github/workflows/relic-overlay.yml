@@ -66,7 +66,7 @@ jobs:
           pnpm tauri icon $png --output src-tauri/icons
           if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
       - name: Check reward placement geometry
-        run: cargo test --locked -p tennoscope --lib reward_overlay_geometry_clears_reference_card_border
+        run: cargo test --locked -p tennoscope --lib reward_overlay_geometry_centers_on_reference_card_border
       - name: Build Windows installer
         working-directory: app
         shell: pwsh
