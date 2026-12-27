@@ -36,7 +36,8 @@
         "focusable": false,
         "skipTaskbar": true,
         "resizable": false,
-        "fullscreen": false
+        "fullscreen": false,
+        "shadow": false
       }
     ],
     "security": {
