@@ -1233,20 +1233,6 @@ pub(crate) fn run(
     let procfs = ProcessObserver::new();
     let mut machine = MonitorMachine::new(15);
     let mut reward_log = RewardLogMachine::default();
-    let mut kiosk_session = KioskSession::new();
-    // The kiosk session's window/thread side effects, as hooks so the session logic itself stays
-    // testable without an AppHandle.
-    let kiosk_show = {
-        let app = app.clone();
-        move || overlay_window::show_kiosk_overlay(&app)
-    };
-    let kiosk_hide = {
-        let app = app.clone();
-        move || overlay_window::hide_kiosk_overlay(&app)
-    };
-    let kiosk_retire = {
-        let app = app.clone();
-        move || emit_kiosk_update(&app, None)
     };
     let mut announced_process = None;
     let mut tracked_resolution: Option<(u32, Option<PathBuf>)> = None;
@@ -1260,93 +1246,10 @@ pub(crate) fn run(
         .lock()
         .ok()
         .and_then(|runtime| load_catalog(&runtime.app_data));
-    if let (Some(catalog), Ok(mut runtime)) = (catalog.as_ref(), shared.lock()) {
-        // Before enrichment, so the first view it publishes already carries ducat values.
-        runtime
-            .core
-            .set_collection_ducats(Arc::new(catalog.ducat_table()));
-        // A clone of the index reward recognition keeps, so a mark and a price never answer
-        // from two parses of the catalogue.
-        runtime.core.set_mastery_catalog(Arc::new(catalog.clone()));
-        let _ = runtime.core.enrich_collection_from_catalog(catalog);
-    }
     let reward_catalog = catalog
         .as_ref()
         .map(CatalogIndex::reward_entries)
         .unwrap_or_default();
-    // The kiosk poller's join inputs, cloned per arm: the closed candidate set, the runtime's
-    // price/collection state, and the live market cache that outranks the daily dump.
-    let kiosk_candidates = Arc::new(reward_catalog.clone());
-    let kiosk_spawn = |session: u64,
-                       reanchor: &Arc<std::sync::atomic::AtomicBool>,
-                       gone: &Arc<std::sync::atomic::AtomicBool>| {
-        let chips: ChipsState = Arc::new(std::sync::Mutex::new(None));
-        let joiner = {
-            let shared = Arc::clone(&shared);
-            let cache = price_cache.clone();
-            move |epoch: u64, frame: &KioskRead| kiosk_join(&shared, &cache, epoch, frame)
-        };
-        let publish = {
-            let app = app.clone();
-            let first_publish = Arc::new(std::sync::atomic::AtomicBool::new(true));
-            let chips = Arc::clone(&chips);
-            move |view: KioskView| {
-                let Some(kiosk) = app.try_state::<KioskState>() else {
-                    return;
-                };
-                // The next capture must not see what this view paints: hand the source the
-                // published view so it masks the chips (only on the session that owns them).
-                if kiosk.set_if_current(session, view.clone(), || {
-                    if first_publish.swap(false, Ordering::AcqRel) {
-                        // On native Wayland the open log marker arrives before capture has located
-                        // the game monitor. The first show is deliberately deferred; retry now that
-                        // `select_kiosk_strip` has published the matched capture rectangle.
-                        overlay_window::show_kiosk_overlay(&app);
-                    }
-                    emit_kiosk_update(&app, Some(session));
-                }) {
-                    stash_publish(&chips, view);
-                }
-            }
-        };
-        let emit_scroll = {
-            let app = app.clone();
-            let chips = Arc::clone(&chips);
-            move |verdict: Option<i32>| {
-                track_scroll_delta(&chips, verdict);
-                // Gate every side effect at the same session mutex as publication, then carry the
-                // identity across IPC so an event already queued for the webview cannot cross a
-                // close/reopen boundary.
-                if let Some(kiosk) = app.try_state::<KioskState>() {
-                    let _ = kiosk.run_if_current(session, || {
-                        let _ = app.emit_to(
-                            "kiosk-overlay",
-                            "kiosk-scroll",
-                            serde_json::json!({ "session": session, "dy": verdict }),
-                        );
-                    });
-                }
-            }
-        };
-        let poller = spawn_kiosk_poller_with(
-            reanchor,
-            gone,
-            KioskPollerTiming::live(),
-            Arc::clone(&kiosk_candidates),
-            joiner,
-            publish,
-            emit_scroll,
-            {
-                let chips = Arc::clone(&chips);
-                move || ScreenKioskSource::new().with_chips(chips)
-            },
-        );
-        log::debug!(
-            "[DEBUG-kiosk] poller spawned with {} candidates",
-            kiosk_candidates.len()
-        );
-        poller
-    };
     let unix_now = || {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1370,12 +1273,6 @@ pub(crate) fn run(
         let now = unix_now();
         let discovered = procfs.discover();
         let confirmed_process = confirmed_process_observation(&discovered);
-        let process_replaced = confirmed_process.is_some_and(|current| {
-            process_was_replaced(
-                announced_process.map(|process: GameProcess| process.pid()),
-                current.map(|process| process.pid()),
-            )
-        });
         #[cfg(target_os = "linux")]
         let mut close_portal = false;
         if let Some(process) = confirmed_process {
@@ -1399,12 +1296,6 @@ pub(crate) fn run(
         // A discovery error is not evidence that Warframe exited. Keep the last confirmed process
         // for reward teardown and event handling until procfs reports an actual absence.
         let process = confirmed_process.unwrap_or(announced_process);
-        // A direct relaunch may replace one live PID with another without an observable absent
-        // poll. Retire the old kiosk before adopting the replacement process's log tail; otherwise
-        // its open machine and capture worker would be carried across the process boundary.
-        if process_replaced && let Some(kiosk_view_cell) = app.try_state::<KioskState>() {
-            kiosk_session.close(kiosk_view_cell.inner(), &kiosk_hide, &kiosk_retire);
-        }
         if process_was_replaced(
             tracked_resolution.as_ref().map(|(pid, _)| *pid),
             process.map(|game| game.pid()),
@@ -1431,18 +1322,6 @@ pub(crate) fn run(
                     if let Some(ref ee_path) = path {
                         if let Ok(mut runtime) = shared.lock() {
                             runtime.last_ee_log_path = Some(ee_path.clone());
-                        }
-                        // The overlay's presence is edge-triggered from the log and the live
-                        // tail starts at EOF, so a kiosk already on screen when the app started
-                        // has no open marker left for us to see. Fold the recent tail once, at
-                        // attach, to adopt the session in progress.
-                        if let Some(kiosk_view_cell) = app.try_state::<KioskState>() {
-                            kiosk_session.adopt_log_tail(
-                                &log_tail(ee_path, KIOSK_TAIL_SCAN),
-                                kiosk_view_cell.inner(),
-                                &kiosk_show,
-                                &kiosk_spawn,
-                            );
                         }
                     }
                 }
@@ -1498,34 +1377,8 @@ pub(crate) fn run(
                 );
             }
         }
-        // Same bytes, second machine: the kiosk's lifecycle is independent of the reward screen's
-        // (the two never occur at once in practice, but neither knows about the other).
-        if let Some(kiosk_view_cell) = app.try_state::<KioskState>() {
-            // A monotonic stamp for the close grace window: the tick's wall clock has only
-            // one-second resolution, too coarse for the window.
-            let tick = Instant::now();
-            kiosk_session.observe(
-                &log_bytes,
-                kiosk_view_cell.inner(),
-                &kiosk_show,
-                &kiosk_spawn,
-                tick,
-            );
-            // The log's close line and the game process dying are the only closes there are;
-            // both land here. A close tears down only once it has stayed silent past the grace
-            // window, so a sale-confirm rebuild never blinks; the emit retires the visit in the
-            // frontend exactly when the backend clears it.
-            if kiosk_session.take_close(kiosk_view_cell.inner(), &kiosk_hide, tick) {
-                emit_kiosk_update(&app, kiosk_view_cell.active_session());
-            }
-        }
         if process.is_none() {
             reward_session.game_gone(&app);
-            // No game, no kiosk: the capture source is gone even if the miss streak has not
-            // finished counting.
-            if let Some(kiosk_view_cell) = app.try_state::<KioskState>() {
-                kiosk_session.close(kiosk_view_cell.inner(), &kiosk_hide, &kiosk_retire);
-            }
             reward_ocr::clear_latest_matched_rect();
             #[cfg(target_os = "linux")]
             if close_portal && let Err(reason) = reward_capture::portal::PortalCapture::close() {
@@ -1553,9 +1406,6 @@ pub(crate) fn run(
         std::thread::park_timeout(poll_interval);
     }
     reward_session.close(&shared, &app);
-    if let Some(kiosk_view_cell) = app.try_state::<KioskState>() {
-        kiosk_session.close(kiosk_view_cell.inner(), &kiosk_hide, &kiosk_retire);
-    }
     reward_ocr::clear_latest_matched_rect();
     #[cfg(target_os = "linux")]
     let _ = reward_capture::portal::PortalCapture::close();
