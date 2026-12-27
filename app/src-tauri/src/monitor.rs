@@ -1233,7 +1233,6 @@ pub(crate) fn run(
     let procfs = ProcessObserver::new();
     let mut machine = MonitorMachine::new(15);
     let mut reward_log = RewardLogMachine::default();
-    };
     let mut announced_process = None;
     let mut tracked_resolution: Option<(u32, Option<PathBuf>)> = None;
     // Survives across missions on purpose: the same relic pools recur all evening, so a price
