@@ -970,7 +970,7 @@ async fn set_access_mode(
     })
     .await
     .map_err(|_| "setup task failed".to_owned())?;
-    if result.is_ok() {
+    if result.is_ok() && access_mode == AccessMode::Full {
         start_collection_prices(shared);
     }
     result
@@ -2193,7 +2193,9 @@ pub fn run() {
             // last published, so the cell exists from the start, empty until a kiosk opens.
             app.manage(kiosk_view::KioskState::default());
             if let Some(access_mode) = startup.access_mode {
-                start_collection_prices(Arc::clone(app.state::<SharedRuntime>().inner()));
+                if access_mode == AccessMode::Full {
+                    start_collection_prices(Arc::clone(app.state::<SharedRuntime>().inner()));
+                }
                 // The stored mode is installed here without a transition, so the switch a
                 // transition would throw is thrown here.
                 {
