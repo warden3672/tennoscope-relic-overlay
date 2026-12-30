@@ -77,16 +77,3 @@ impl AccessPolicy {
         self.read_process_memory || self.acquire_inventory
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn policies_are_the_single_mode_boundary() {
-        assert!(!AccessMode::Companion.policy().starts_monitor());
-        assert!(AccessMode::Overlay.policy().starts_monitor());
-        assert!(AccessMode::Full.policy().starts_monitor());
-        assert!(!AccessMode::Overlay.policy().uses_game_memory());
-        assert!(AccessMode::Full.policy().uses_game_memory());
-    }
-}

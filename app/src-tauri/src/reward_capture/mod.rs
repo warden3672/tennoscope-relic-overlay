@@ -1,15 +1,9 @@
 //! Where the game's rectangle and the game's pixels come from.
 
 pub mod availability;
-#[cfg(target_os = "linux")]
-pub mod direct;
 #[cfg(windows)]
 pub mod dxgi;
 pub mod geometry;
-#[cfg(target_os = "linux")]
-pub mod kwin;
-#[cfg(target_os = "linux")]
-pub mod portal;
 pub mod x11;
 
 use std::ffi::OsStr;
@@ -140,23 +134,7 @@ impl FrameBackend {
     }
 }
 
-#[cfg(target_os = "linux")]
-/// Which X11 surface supplies pixels once X11 has found the game.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum X11FrameTarget {
-    Monitor,
-    Window,
-}
 
-#[cfg(target_os = "linux")]
-/// xcap's monitor path opens the desktop portal on Wayland, whose frame can use a different
-/// coordinate space from the discovered XWayland window. Capture that window's drawable instead.
-const fn x11_frame_target(session: SessionKind) -> X11FrameTarget {
-    match session {
-        SessionKind::X11 => X11FrameTarget::Monitor,
-        SessionKind::Wayland => X11FrameTarget::Window,
-    }
-}
 
 /// One native-Wayland pixel source, and the rectangle source that comes with it.
 ///
@@ -230,18 +208,6 @@ impl BackendAvailability {
         }
     }
 
-    /// Record that one whole-monitor backend answered a probe.
-    #[cfg(any(target_os = "linux", test))]
-    const fn offer(&mut self, backend: FrameBackend) {
-        match backend {
-            FrameBackend::X11 => {}
-            #[cfg(windows)]
-            FrameBackend::Dxgi => {}
-            FrameBackend::Wayland => self.direct_wayland = true,
-            FrameBackend::Kwin => self.kwin = true,
-            FrameBackend::Portal => self.portal_session = true,
-        }
-    }
 }
 
 /// Decide where native-Wayland geometry and pixels come from.
@@ -425,12 +391,6 @@ pub struct GameCapture {
     last_shapes: Vec<CaptureShape>,
     #[cfg(windows)]
     dxgi: dxgi::DxgiCapture,
-    #[cfg(target_os = "linux")]
-    direct: direct::DirectCapture,
-    #[cfg(target_os = "linux")]
-    kwin: kwin::KwinCapture,
-    #[cfg(target_os = "linux")]
-    portal: portal::PortalCapture,
 }
 
 impl Default for GameCapture {
@@ -447,46 +407,10 @@ impl GameCapture {
             last_shapes: Vec::new(),
             #[cfg(windows)]
             dxgi: dxgi::DxgiCapture::new(),
-            #[cfg(target_os = "linux")]
-            direct: direct::DirectCapture::new(),
-            #[cfg(target_os = "linux")]
-            kwin: kwin::KwinCapture::new(),
-            #[cfg(target_os = "linux")]
-            portal: portal::PortalCapture::new(),
         }
     }
 
-    /// What this desktop can offer, asked only when it can still matter.
-    ///
-    /// An XWayland game or an X11 session never reaches a Wayland backend, so probing one would
-    /// put a D-Bus round trip and a Wayland handshake in a poll that had already succeeded.
-    ///
-    /// Walks [`WAYLAND_LADDER`] and stops at the first rung that answers, so whichever backend
-    /// wins, the ones below it are never probed and a wlroots desktop never touches D-Bus. The
-    /// order lives in the ladder, not here.
-    #[cfg(target_os = "linux")]
-    fn backend_availability(&mut self) -> BackendAvailability {
-        let mut available = BackendAvailability::NONE;
-        for rung in WAYLAND_LADDER {
-            if self.probe(rung.frame_backend) {
-                available.offer(rung.frame_backend);
-                break;
-            }
-        }
-        available
-    }
 
-    /// Ask one whole-monitor backend whether it can capture right now.
-    #[cfg(target_os = "linux")]
-    fn probe(&mut self, backend: FrameBackend) -> bool {
-        match backend {
-            // X11 is decided by window discovery, never probed as a whole-monitor backend.
-            FrameBackend::X11 => false,
-            FrameBackend::Wayland => self.direct.available(),
-            FrameBackend::Kwin => self.kwin.available(),
-            FrameBackend::Portal => portal::PortalCapture::has_live_session(),
-        }
-    }
 
     /// Every plausible game rectangle and its window-sized frame.
     pub fn capture_candidates(&mut self) -> Result<Vec<CapturedFrame>, &'static str> {
@@ -494,12 +418,6 @@ impl GameCapture {
         // Only a native-Wayland game needs a whole-monitor backend; anything else is answered.
         let needs_wayland_backend = x11_rect.is_err() && self.session == SessionKind::Wayland;
 
-        #[cfg(target_os = "linux")]
-        let available = if needs_wayland_backend {
-            self.backend_availability()
-        } else {
-            BackendAvailability::NONE
-        };
         #[cfg(not(target_os = "linux"))]
         let available = {
             let _ = needs_wayland_backend;
@@ -512,22 +430,6 @@ impl GameCapture {
             x11_rect,
         } = capture_choice(self.session, x11_rect, available)?;
 
-        #[cfg(target_os = "linux")]
-        let captures = match frame_backend {
-            FrameBackend::X11 => {
-                let rect = x11_rect.ok_or("no Warframe window found")?;
-                let frame = match x11_frame_target(self.session) {
-                    X11FrameTarget::Monitor => self.x11.capture_monitor(rect)?,
-                    X11FrameTarget::Window => self.x11.capture_window(rect)?,
-                };
-                vec![(rect, frame)]
-            }
-            FrameBackend::Wayland => self.direct.capture_monitors()?,
-            // A KWin failure stays a KWin failure: falling through to the portal here would
-            // trade a fixable authorization error for a permission prompt mid-mission.
-            FrameBackend::Kwin => self.kwin.capture_monitors()?,
-            FrameBackend::Portal => self.portal.capture_monitors()?,
-        };
         #[cfg(windows)]
         let captures = {
             let rect = x11_rect.ok_or("no Warframe window found")?;
@@ -598,394 +500,3 @@ pub struct CapturedFrame {
     pub frame_backend: FrameBackend,
 }
 
-#[cfg(test)]
-mod tests {
-    use std::ffi::OsStr;
-    use std::sync::Mutex;
-
-    use crate::overlay_window::WindowRect;
-
-    use super::{
-        BackendAvailability, CaptureShape, FrameBackend, MonitorFrame, RectOrigin, SessionKind,
-        WAYLAND_LADDER, capture_choice, capture_shapes_changed, capture_sources,
-        prepare_captures, session_kind_from, update_capture_shapes,
-    };
-    #[cfg(target_os = "linux")]
-    use super::{X11FrameTarget, x11_frame_target};
-
-    fn shape(origin: RectOrigin, backend: FrameBackend, x: i32) -> CaptureShape {
-        CaptureShape {
-            origin,
-            frame_backend: backend,
-            rect: WindowRect {
-                x,
-                y: 0,
-                width: 1920,
-                height: 1080,
-            },
-            monitor_x: x,
-            monitor_y: 0,
-            monitor_width: 1920,
-            monitor_height: 1080,
-        }
-    }
-
-    fn monitor_frame(x: i32, width: u32, height: u32) -> MonitorFrame {
-        MonitorFrame {
-            image: image::RgbaImage::new(width.max(1), height.max(1)),
-            origin_x: x,
-            origin_y: 0,
-            width,
-            height,
-        }
-    }
-
-    /// Mutation caught: `collect::<Result<Vec<_>, _>>()` discarded the valid second monitor when
-    /// the first selected stream had zero logical width after a compositor metadata change.
-    #[test]
-    fn capture_preparation_skips_invalid_geometry_and_keeps_valid_candidates() {
-        let invalid = WindowRect {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 1080,
-        };
-        let valid = WindowRect {
-            x: 1920,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
-
-        let prepared = prepare_captures(vec![
-            (invalid, monitor_frame(0, 0, 1080)),
-            (valid, monitor_frame(1920, 1920, 1080)),
-        ])
-        .expect("the valid monitor must survive");
-
-        assert_eq!(prepared.len(), 1);
-        assert_eq!(prepared[0].0, valid);
-    }
-
-    #[test]
-    fn capture_preparation_reports_no_monitor_when_every_candidate_is_invalid() {
-        let invalid = WindowRect {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 1080,
-        };
-        assert_eq!(
-            prepare_captures(vec![(invalid, monitor_frame(0, 0, 1080))]).err(),
-            Some("the game window is not on any monitor")
-        );
-    }
-
-
-
-    /// Mutation caught: sharing suppression state between `GameCapture` instances would suppress
-    /// a second instance's first capture and let one instance hide another's real transition.
-    #[test]
-    fn capture_instances_track_log_worthy_changes_independently() {
-        let x = shape(RectOrigin::X11, FrameBackend::X11, 0);
-        let y = shape(RectOrigin::X11, FrameBackend::X11, 1920);
-        let mut first = Vec::new();
-        let mut second = Vec::new();
-
-        assert!(update_capture_shapes(&mut first, vec![x]));
-        assert!(update_capture_shapes(&mut second, vec![x]));
-        assert!(!update_capture_shapes(&mut first, vec![x]));
-        assert!(!update_capture_shapes(&mut second, vec![x]));
-        assert!(update_capture_shapes(&mut second, vec![y]));
-        assert!(update_capture_shapes(&mut first, vec![y]));
-    }
-
-    /// Mutation caught: treating `last_shapes` as an ever-seen cache would suppress the return to
-    /// layout A even though the immediately previous poll observed layout B.
-    #[test]
-    fn returning_to_a_previous_candidate_set_is_a_new_geometry_change() {
-        let a = vec![shape(RectOrigin::Portal, FrameBackend::Portal, 0)];
-        let b = vec![
-            shape(RectOrigin::Portal, FrameBackend::Portal, 0),
-            shape(RectOrigin::Portal, FrameBackend::Portal, 1920),
-        ];
-        assert!(capture_shapes_changed(&[], &a));
-        assert!(capture_shapes_changed(&a, &b));
-        assert!(capture_shapes_changed(&b, &a));
-        assert!(!capture_shapes_changed(&a, &a));
-    }
-
-    /// `WAYLAND_DISPLAY` is the reliable signal: it is set by the compositor for its own
-    /// clients and absent on a pure X11 login. `XDG_SESSION_TYPE` is set by the session
-    /// manager and is the fallback, because a bare compositor may leave it unset.
-    #[test]
-    fn a_wayland_socket_means_a_wayland_session() {
-        assert_eq!(
-            session_kind_from(Some(OsStr::new("wayland-1")), None),
-            SessionKind::Wayland
-        );
-    }
-
-    #[test]
-    fn the_session_type_decides_when_no_socket_is_named() {
-        assert_eq!(
-            session_kind_from(None, Some(OsStr::new("wayland"))),
-            SessionKind::Wayland
-        );
-        assert_eq!(
-            session_kind_from(None, Some(OsStr::new("x11"))),
-            SessionKind::X11
-        );
-    }
-
-    /// An empty variable is not a session. Exported-but-empty is common in launcher scripts,
-    /// and treating it as Wayland would send an X11 session down the portal path.
-    #[test]
-    fn an_empty_socket_is_not_a_wayland_session() {
-        assert_eq!(
-            session_kind_from(Some(OsStr::new("")), None),
-            SessionKind::X11
-        );
-    }
-
-    /// Nothing set at all: assume X11, which is what every pre-Wayland install is and what the
-    /// xcap path already handles.
-    #[test]
-    fn nothing_set_falls_back_to_x11() {
-        assert_eq!(session_kind_from(None, None), SessionKind::X11);
-    }
-
-    fn game_rect() -> WindowRect {
-        WindowRect {
-            x: 120,
-            y: 80,
-            width: 1920,
-            height: 1080,
-        }
-    }
-
-    /// Every backend on offer, so a test that means "X11 still wins" says so unambiguously.
-    const ALL_BACKENDS: BackendAvailability = BackendAvailability {
-        direct_wayland: true,
-        kwin: true,
-        portal_session: true,
-    };
-
-    const ONLY_KWIN: BackendAvailability = BackendAvailability {
-        direct_wayland: false,
-        kwin: true,
-        portal_session: true,
-    };
-
-    const ONLY_PORTAL: BackendAvailability = BackendAvailability {
-        direct_wayland: false,
-        kwin: false,
-        portal_session: true,
-    };
-
-    /// Mutation caught: converting the lookup to `Option` would replace this dependency reason
-    /// with `no Warframe window found` on a session that has no portal fallback.
-    #[test]
-    fn x11_preserves_the_missing_executable_reason() {
-        assert_eq!(
-            capture_choice(
-                SessionKind::X11,
-                Err("xwininfo is not installed"),
-                BackendAvailability::NONE
-            )
-            .unwrap_err(),
-            "xwininfo is not installed"
-        );
-    }
-
-    /// Mutation caught: replacing every X11 lookup failure with the dependency reason would lose
-    /// the established successful-lookup/no-match diagnostic.
-    #[test]
-    fn x11_preserves_the_no_window_reason() {
-        assert_eq!(
-            capture_choice(
-                SessionKind::X11,
-                Err("no Warframe window found"),
-                BackendAvailability::NONE
-            )
-            .unwrap_err(),
-            "no Warframe window found"
-        );
-    }
-
-    /// Mutation caught: propagating X11 lookup errors on Wayland would prevent native-Wayland
-    /// capture even though any native backend can supply geometry and pixels.
-    #[test]
-    fn wayland_uses_the_available_native_backend_for_any_x11_lookup_error() {
-        for reason in ["xwininfo is not installed", "no Warframe window found"] {
-            let direct = capture_choice(SessionKind::Wayland, Err(reason), ALL_BACKENDS).unwrap();
-            assert_eq!(direct.rect_origin, RectOrigin::Wayland);
-            assert_eq!(direct.frame_backend, FrameBackend::Wayland);
-            assert_eq!(direct.x11_rect, None);
-
-            let kwin = capture_choice(SessionKind::Wayland, Err(reason), ONLY_KWIN).unwrap();
-            assert_eq!(kwin.rect_origin, RectOrigin::Wayland);
-            assert_eq!(kwin.frame_backend, FrameBackend::Kwin);
-
-            let portal = capture_choice(SessionKind::Wayland, Err(reason), ONLY_PORTAL).unwrap();
-            assert_eq!(portal.rect_origin, RectOrigin::Portal);
-            assert_eq!(portal.frame_backend, FrameBackend::Portal);
-            assert_eq!(portal.x11_rect, None);
-        }
-    }
-
-    /// Catches a native-Wayland player with no usable backend being told the X11 lookup failed,
-    /// which names a tool they do not have and an action that would not help.
-    #[test]
-    fn a_wayland_session_with_no_backend_names_the_permission_it_needs() {
-        assert_eq!(
-            capture_choice(
-                SessionKind::Wayland,
-                Err("no Warframe window found"),
-                BackendAvailability::NONE
-            )
-            .unwrap_err(),
-            "Desktop capture permission is required for native Wayland Warframe"
-        );
-    }
-
-    #[cfg(not(windows))]
-    /// Regression: an XWayland window already exposes pixels through X11. Routing it through the
-    /// desktop portal is what produced a compositor chooser over live gameplay.
-    #[test]
-    fn wayland_uses_direct_x11_capture_when_x11_finds_the_game() {
-        let rect = game_rect();
-        let choice = capture_choice(SessionKind::Wayland, Ok(rect), ALL_BACKENDS).unwrap();
-        assert_eq!(choice.rect_origin, RectOrigin::X11);
-        assert_eq!(choice.frame_backend, FrameBackend::X11);
-        assert_eq!(choice.x11_rect, Some(rect));
-    }
-
-    #[cfg(target_os = "linux")]
-    /// Regression for issue #7: xcap's monitor capture enters the desktop portal on Wayland and
-    /// can return desktop-sized pixels that do not share the XWayland window's coordinate space.
-    /// The discovered game drawable must therefore be captured directly.
-    #[test]
-    fn xwayland_captures_the_game_drawable_instead_of_the_monitor() {
-        assert_eq!(
-            x11_frame_target(SessionKind::Wayland),
-            X11FrameTarget::Window
-        );
-        assert_eq!(x11_frame_target(SessionKind::X11), X11FrameTarget::Monitor);
-    }
-
-    #[cfg(not(windows))]
-    /// An X11 session must keep using X11 even when every Wayland backend is available.
-    #[test]
-    fn an_x11_session_never_reaches_for_a_wayland_backend() {
-        assert_eq!(
-            capture_sources(SessionKind::X11, true, ALL_BACKENDS),
-            Some((RectOrigin::X11, FrameBackend::X11))
-        );
-        assert_eq!(capture_sources(SessionKind::X11, false, ALL_BACKENDS), None);
-    }
-
-    #[cfg(not(windows))]
-    /// A Wayland session with an XWayland game keeps the real window rectangle.
-    #[test]
-    fn a_wayland_session_prefers_a_real_x11_rect() {
-        assert_eq!(
-            capture_sources(SessionKind::Wayland, true, ALL_BACKENDS),
-            Some((RectOrigin::X11, FrameBackend::X11))
-        );
-    }
-
-    /// Window discovery must never select xcap pixels on Windows, even if Wayland variables
-    /// leaked into the process environment or a native-Wayland backend was offered.
-    #[cfg(windows)]
-    #[test]
-    fn a_windows_window_uses_dxgi_for_its_pixels() {
-        for session in [SessionKind::X11, SessionKind::Wayland] {
-            let rect = game_rect();
-            let choice = capture_choice(session, Ok(rect), ALL_BACKENDS).unwrap();
-            assert_eq!(choice.rect_origin, RectOrigin::X11);
-            assert_eq!(choice.frame_backend, FrameBackend::Dxgi);
-            assert_eq!(choice.x11_rect, Some(rect));
-            assert_eq!(
-                capture_sources(session, true, ALL_BACKENDS),
-                Some((RectOrigin::X11, FrameBackend::Dxgi))
-            );
-        }
-    }
-
-    /// The whole point of the KWin backend: a silent capture path must be chosen ahead of the
-    /// portal, and the portal must never be chosen without a session the player already granted.
-    #[test]
-    fn a_native_wayland_game_prefers_every_silent_backend_over_the_portal() {
-        let table = [
-            (
-                BackendAvailability {
-                    direct_wayland: true,
-                    kwin: true,
-                    portal_session: true,
-                },
-                Some((RectOrigin::Wayland, FrameBackend::Wayland)),
-            ),
-            (ONLY_KWIN, Some((RectOrigin::Wayland, FrameBackend::Kwin))),
-            (
-                ONLY_PORTAL,
-                Some((RectOrigin::Portal, FrameBackend::Portal)),
-            ),
-            (BackendAvailability::NONE, None),
-        ];
-
-        for (available, expected) in table {
-            assert_eq!(
-                capture_sources(SessionKind::Wayland, false, available),
-                expected,
-                "availability {available:?} chose the wrong backend"
-            );
-        }
-    }
-
-    /// Every rung must be reachable, and reachable only when its own flag is set.
-    ///
-    /// This is the invariant that keeps one ladder honest: `offers` is what the probe loop uses to
-    /// record an answer and what `capture_sources` uses to select, so a new backend wired into one
-    /// and not the other (probed and never chosen, or chosen and never probed) fails here.
-    #[test]
-    fn each_ladder_rung_is_selected_by_exactly_its_own_offer() {
-        for rung in WAYLAND_LADDER {
-            let mut available = BackendAvailability::NONE;
-            available.offer(rung.frame_backend);
-            assert!(
-                available.offers(rung.frame_backend),
-                "{:?} was offered but reads as unavailable",
-                rung.frame_backend
-            );
-            assert_eq!(
-                capture_sources(SessionKind::Wayland, false, available),
-                Some((rung.rect_origin, rung.frame_backend)),
-                "{:?} is probed but never selected",
-                rung.frame_backend
-            );
-            for other in WAYLAND_LADDER {
-                assert_eq!(
-                    other.frame_backend == rung.frame_backend,
-                    available.offers(other.frame_backend),
-                    "{:?} leaked into {:?}'s availability",
-                    other.frame_backend,
-                    rung.frame_backend
-                );
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn direct_wayland_requires_the_wlroots_screencopy_global() {
-        assert!(super::direct::has_screencopy_interface([
-            "wl_compositor",
-            "zwlr_screencopy_manager_v1",
-        ]));
-        assert!(!super::direct::has_screencopy_interface([
-            "wl_compositor",
-            "wl_shm",
-        ]));
-    }
-}

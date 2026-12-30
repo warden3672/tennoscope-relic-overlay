@@ -1,5 +1,5 @@
 use super::{
-    AccessPolicy, SharedRuntime, overlay_window, reward_capture,
+    AccessPolicy, SharedRuntime, overlay_window,
     reward_log::{RewardLogEvent, RewardLogMachine},
     reward_observer::{RewardObservation, RewardObserverState},
     reward_ocr::{self, ScreenRewardSource},
@@ -18,9 +18,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Emitter, Manager};
-#[cfg(target_os = "linux")]
-use warframe_acquisition::LinuxProc as ProcessObserver;
+use tauri::{AppHandle, Emitter};
 #[cfg(windows)]
 use warframe_acquisition::WindowsProc as ProcessObserver;
 use warframe_acquisition::{
@@ -395,10 +393,6 @@ pub(crate) fn ee_log_rotation_keep_from(
     }
     None
 }
-#[cfg(unix)]
-pub(crate) fn inventory_log_path(pid: u32) -> Option<PathBuf> {
-    inventory_log_path_at(Path::new("/proc"), pid)
-}
 
 /// On Windows the game writes to its own `%LOCALAPPDATA%`, so there is no prefix to discover and
 /// the PID is not needed, but the signature is shared with the Wine path, which does need it.
@@ -419,63 +413,7 @@ pub(crate) fn inventory_log_under(local_appdata: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-#[cfg(unix)]
-pub(crate) fn inventory_log_path_at(proc_root: &Path, pid: u32) -> Option<PathBuf> {
-    let mut prefixes = Vec::new();
-    let process_root = proc_root.join(pid.to_string());
-    if let Ok(environment) = fs::read(process_root.join("environ")) {
-        if let Some(prefix) = environment
-            .split(|byte| *byte == 0)
-            .find_map(|entry| entry.strip_prefix(b"WINEPREFIX="))
-            .and_then(|value| String::from_utf8(value.to_vec()).ok())
-        {
-            prefixes.push(PathBuf::from(prefix));
-        }
-    }
-    for source in [
-        fs::read_link(process_root.join("exe"))
-            .ok()
-            .map(|path| path.to_string_lossy().into_owned()),
-        fs::read_to_string(process_root.join("maps")).ok(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        for line in source.lines() {
-            let Some(path_start) = line.find('/') else {
-                continue;
-            };
-            if let Some((prefix, _)) = line[path_start..].rsplit_once("/drive_c/") {
-                prefixes.push(PathBuf::from(prefix));
-            }
-        }
-    }
-    prefixes.sort();
-    prefixes.dedup();
-    for prefix in prefixes {
-        let users = prefix.join("drive_c/users");
-        let Ok(users) = fs::read_dir(users) else {
-            continue;
-        };
-        for user in users.flatten() {
-            for relative in [
-                "AppData/Local/Warframe/EE.log",
-                "Local Settings/Application Data/Warframe/EE.log",
-            ] {
-                let path = user.path().join(relative);
-                if path.is_file() {
-                    return Some(path);
-                }
-            }
-        }
-    }
-    None
-}
 
-#[cfg(target_os = "linux")]
-fn should_close_portal(previous: Option<u32>, current: Option<u32>) -> bool {
-    previous.is_some() && current.is_none()
-}
 
 fn process_was_replaced(previous: Option<u32>, current: Option<u32>) -> bool {
     matches!((previous, current), (Some(previous), Some(current)) if previous != current)
@@ -788,17 +726,8 @@ pub(crate) fn run(
         let now = unix_now();
         let discovered = procfs.discover();
         let confirmed_process = confirmed_process_observation(&discovered);
-        #[cfg(target_os = "linux")]
-        let mut close_portal = false;
         if let Some(process) = confirmed_process {
             if process != announced_process {
-                #[cfg(target_os = "linux")]
-                {
-                    close_portal = should_close_portal(
-                        announced_process.map(|process: GameProcess| process.pid()),
-                        process.map(|process| process.pid()),
-                    );
-                }
                 if let Ok(mut runtime) = shared.lock() {
                     runtime.game_running = process.is_some();
                     if process.is_some() {
@@ -877,13 +806,6 @@ pub(crate) fn run(
         if process.is_none() {
             reward_session.game_gone(&app);
             reward_ocr::clear_latest_matched_rect();
-            #[cfg(target_os = "linux")]
-            if close_portal && let Err(reason) = reward_capture::portal::PortalCapture::close() {
-                log::warn!(
-                    "[DEBUG-capture] could not close the screencast session ({reason}); \
-                     the screen-sharing indicator may stay lit until this process exits"
-                );
-            }
         } else {
             // A returning process resumes recognition against the preserved pool; suspend
             // made the absence idempotent, so this is a no-op while already active.
@@ -904,8 +826,6 @@ pub(crate) fn run(
     }
     reward_session.close(&shared, &app);
     reward_ocr::clear_latest_matched_rect();
-    #[cfg(target_os = "linux")]
-    let _ = reward_capture::portal::PortalCapture::close();
     if let Ok(mut runtime) = shared.lock() {
         runtime.game_running = false;
     }

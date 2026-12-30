@@ -1,6 +1,4 @@
-use std::{cmp::Reverse, ffi::OsStr};
-
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+use std::cmp::Reverse;
 
 use crate::{AcquisitionError, GameProcess, MemoryReader, ProcessDiscovery, ReadableRegion};
 
@@ -26,16 +24,8 @@ impl Default for WindowsProc {
 
 impl ProcessDiscovery for WindowsProc {
     fn discover(&self) -> Result<Option<GameProcess>, AcquisitionError> {
-        let mut system = System::new();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing(),
-        );
-        let mut candidates = system
-            .processes_by_exact_name(OsStr::new(PROCESS_NAME))
-            .map(|process| (process.pid().as_u32(), process.start_time()))
-            .collect::<Vec<_>>();
+        let mut candidates = win_capture::find_processes(PROCESS_NAME)
+            .map_err(|_| AcquisitionError::ProcessDiscoveryFailed)?;
 
         let selected = select_candidate(&mut candidates);
         Ok(selected)

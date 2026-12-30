@@ -8,7 +8,7 @@ A standalone Windows reward overlay derived from [TennoScope](https://github.com
 2. Under Artifacts, download **relic-values-portable-windows** and extract the whole ZIP.
 3. Run `Relic Values.exe` and select **Enable reward overlay**. Borderless fullscreen is supported.
 
-Microsoft Edge WebView2 Runtime is required. Catalog and price retrieval need an internet connection. A dash means no Platinum value is available.
+Microsoft Edge WebView2 Runtime and the English (US) Windows language are required. Catalog and price retrieval need an internet connection. A dash means no Platinum value is available.
 
 ## What this build does
 

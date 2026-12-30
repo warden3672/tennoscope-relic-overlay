@@ -5,23 +5,14 @@ use std::{error::Error, fmt};
 use warframe_domain::InventorySnapshot;
 use zeroize::Zeroizing;
 
-mod authorization;
 mod catalog;
 mod catalog_cache;
-mod collection_prices;
-mod inventory;
-#[cfg(target_os = "linux")]
-mod linux_proc;
 mod market;
 mod mastery;
-mod orchestrator;
 mod relic_catalog;
-mod reward_memory;
-mod reward_ui_memory;
 #[cfg(windows)]
 mod windows_proc;
 
-pub use authorization::AuthorizationScanner;
 pub use catalog::{
     CatalogError, CatalogIndex, CatalogMetadata, ComponentKind, DucatTable, Recipe,
     RecipeComponent, RewardCatalogEntry, holding_matches_reward, reward_name_matches,
@@ -32,30 +23,12 @@ pub use catalog_cache::{
     RelicCatalogSource, WFCD_ALL_JSON_URL, WFCD_RELICS_JSON_URL, WfcdCatalogHttp,
     WfcdRelicCatalogHttp,
 };
-pub use collection_prices::{
-    CollectionPriceCache, CollectionPriceSource, DUMP_LOOKBACK_DAYS, MAX_DUMP_BYTES,
-    PriceDumpError, PriceFetch, PriceTable, RELICS_RUN_HISTORY_URL, RelicsRunHttp, civil_date,
-    dump_is_current, latest_dump, relic_base,
-};
-pub use inventory::{
-    INVENTORY_ENDPOINT, InventoryHttpTransport, InventoryJsonDecoder, MAX_INVENTORY_RESPONSE_BYTES,
-    MasteryFacts, mastery_rank,
-};
-#[cfg(target_os = "linux")]
-pub use linux_proc::LinuxProc;
 pub use market::{
     MARKET_MIN_GAP, MarketPriceCache, MarketPriceSource, PriceLookup, RequestPacer,
     WarframeMarketHttp, WarmOutcome, lowest_sell_top, market_slug, slug_and_subtype,
 };
 pub use mastery::{Holdings, MasteryEvidence, MasteryLedger};
-pub use orchestrator::{AcquisitionFailure, InventoryAcquirer};
 pub use relic_catalog::RelicRewardIndex;
-pub use reward_memory::{
-    RewardFingerprint, RewardHeapAddressOrder, RewardHit, RewardMemoryScanner, RewardNeedle,
-    RewardRecordEvidence, RewardRecordPolicy, RewardRecordQuery, RewardRepresentation,
-    RewardResolution, resolve_reward_choices,
-};
-pub use reward_ui_memory::PersistentRewardResolver;
 #[cfg(windows)]
 pub use windows_proc::WindowsProc;
 
@@ -98,12 +71,6 @@ impl InventoryAuthorization {
         }
     }
 
-    fn from_zeroizing(account_id: Zeroizing<String>, nonce: Zeroizing<String>) -> Self {
-        Self {
-            account_id: SecretString(account_id),
-            nonce: SecretString(nonce),
-        }
-    }
 
     #[allow(dead_code)] // Used by the transport in a later adapter task.
     pub(crate) fn account_id(&self) -> &str {
@@ -603,5 +570,165 @@ impl AcquisitionResult {
 
     pub fn health(&self) -> &AcquisitionHealth {
         &self.health
+    }
+}
+
+/// What the inventory says that the snapshot does not keep in this shape: affinity per item, and
+/// builds waiting in the foundry keyed by recipe. Held in memory for this run only; the snapshot
+/// carries the build counts on its blueprint rows.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MasteryFacts {
+    xp: BTreeMap<String, u64>,
+    pending: BTreeMap<String, u32>,
+}
+impl MasteryFacts {
+    pub fn from_parts(xp: BTreeMap<String, u64>, pending: BTreeMap<String, u32>) -> Self {
+        Self { xp, pending }
+    }
+
+    /// The affinity the inventory reports for an item, or 0 when it reports none.
+    pub fn xp(&self, item: &str) -> u64 {
+        self.xp.get(item).copied().unwrap_or(0)
+    }
+
+    /// Builds the read could count, even when another build of this recipe was unreadable.
+    pub fn pending(&self, recipe: &str) -> u32 {
+        self.pending.get(recipe).copied().unwrap_or(0)
+    }
+}
+/// The rank an item's affinity reaches, capped at its max rank; `None` for categories without
+/// mastery. Rank r costs r² times the rank-1 threshold that `mastery_threshold` defines.
+pub fn mastery_rank(category: Category, xp: u64, max_rank: u32) -> Option<u32> {
+    let affinity_per_rank_squared = mastery_threshold(category, 1)?;
+    Some(max_rank.min((xp / affinity_per_rank_squared).isqrt() as u32))
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RewardNeedle {
+    choice_name: String,
+    display_name: Vec<u8>,
+    internal_paths: Vec<Vec<u8>>,
+}
+/// The intact listing behind a refined relic's market name: `Axi A1 Relic (Radiant)` to
+/// `Axi A1 Relic`, and `None` for anything that is not a refined relic.
+///
+/// The parenthetical is only read off a name already ending in ` Relic`, so it cannot mistake a
+/// market name that carries brackets of its own (`Rifle Riven Mod (Veiled)`) for a refinement.
+pub fn relic_base(market_name: &str) -> Option<&str> {
+    let (base, refinement) = market_name.split_once(" (")?;
+    (base.ends_with(RELIC_SUFFIX) && refinement.ends_with(')')).then_some(base)
+}
+const RELIC_SUFFIX: &str = " Relic";
+
+use std::collections::BTreeMap;
+use warframe_domain::Category;
+
+impl RewardNeedle {
+    pub fn new<const N: usize>(
+        choice_name: impl Into<String>,
+        paths: [&str; N],
+    ) -> Result<Self, AcquisitionError> {
+        Self::from_paths(choice_name, paths.into_iter().map(str::to_owned).collect())
+    }
+
+    pub fn from_paths(
+        choice_name: impl Into<String>,
+        paths: Vec<String>,
+    ) -> Result<Self, AcquisitionError> {
+        let choice_name = choice_name.into();
+        if choice_name.trim().is_empty() || paths.iter().any(|path| path.trim().is_empty()) {
+            return Err(AcquisitionError::SnapshotInvalid);
+        }
+        Ok(Self {
+            display_name: choice_name.as_bytes().to_vec(),
+            choice_name,
+            internal_paths: paths.into_iter().map(String::into_bytes).collect(),
+        })
+    }
+
+    pub fn choice_name(&self) -> &str {
+        &self.choice_name
+    }
+
+    pub fn internal_paths(&self) -> &[Vec<u8>] {
+        &self.internal_paths
+    }
+}
+fn mastery_threshold(category: Category, max_rank: u32) -> Option<u64> {
+    let max_rank = u64::from(max_rank);
+    let affinity_per_rank_squared = match category {
+        Category::Frame | Category::Companion | Category::Vehicle => 1_000_u64,
+        Category::Weapon => 500_u64,
+        Category::PrimePart
+        | Category::Relic
+        | Category::Resource
+        | Category::Blueprint
+        | Category::Mod
+        | Category::Arcane => {
+            return None;
+        }
+    };
+    affinity_per_rank_squared
+        .checked_mul(max_rank)?
+        .checked_mul(max_rank)
+}
+
+#[derive(Clone)]
+pub struct AcquisitionFailure {
+    error: AcquisitionError,
+    health: AcquisitionHealth,
+}
+impl AcquisitionFailure {
+    pub fn from_error(error: AcquisitionError) -> Self {
+        let diagnostic = match error {
+            AcquisitionError::GameNotRunning => AcquisitionDiagnostic::GameNotRunning,
+            AcquisitionError::LauncherRunning => AcquisitionDiagnostic::LauncherRunning,
+            AcquisitionError::ProcessDiscoveryFailed | AcquisitionError::ProcessExited { .. } => {
+                AcquisitionDiagnostic::ProcessDiscoveryFailed
+            }
+            AcquisitionError::MemoryPermissionDenied { .. } => {
+                AcquisitionDiagnostic::MemoryPermissionDenied
+            }
+            AcquisitionError::MemoryReadFailed { .. } => AcquisitionDiagnostic::MemoryReadFailed,
+            AcquisitionError::AuthorizationNotFound => AcquisitionDiagnostic::AuthorizationNotFound,
+            AcquisitionError::AuthorizationUnconfirmed => {
+                AcquisitionDiagnostic::AuthorizationUnconfirmed
+            }
+            AcquisitionError::AuthorizationAmbiguous => {
+                AcquisitionDiagnostic::AuthorizationAmbiguous
+            }
+            AcquisitionError::InventoryRequestFailed => {
+                AcquisitionDiagnostic::InventoryRequestFailed
+            }
+            AcquisitionError::InventoryResponseTooLarge => {
+                AcquisitionDiagnostic::InventoryResponseTooLarge
+            }
+            AcquisitionError::SnapshotInvalid | AcquisitionError::UnsuccessfulHealth => {
+                AcquisitionDiagnostic::SnapshotInvalid
+            }
+        };
+        let stage =
+            StageHealth::for_diagnostic(diagnostic).expect("failure diagnostic has a stage");
+        Self {
+            error,
+            health: AcquisitionHealth::new(vec![stage]),
+        }
+    }
+
+    pub const fn error(&self) -> AcquisitionError {
+        self.error
+    }
+    pub const fn health(&self) -> &AcquisitionHealth {
+        &self.health
+    }
+
+    #[doc(hidden)]
+    pub fn for_test(error: AcquisitionError) -> Self {
+        Self::from_error(error)
+    }
+}
+
+impl std::fmt::Display for AcquisitionFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
     }
 }

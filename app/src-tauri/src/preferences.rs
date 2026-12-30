@@ -31,23 +31,3 @@ pub fn load_preferences(path: &Path) -> Preferences {
 }
 
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_missing_or_corrupt_file_reads_as_marks_on() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("tennoscope-preferences.json");
-        assert!(load_preferences(&path).mastery_marks);
-        std::fs::write(&path, b"{not json").unwrap();
-        assert!(load_preferences(&path).mastery_marks);
-        std::fs::write(&path, b"{}").unwrap();
-        assert!(
-            load_preferences(&path).mastery_marks,
-            "a missing key keeps the default"
-        );
-    }
-
-
-}

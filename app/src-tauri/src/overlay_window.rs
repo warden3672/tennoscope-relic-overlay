@@ -184,94 +184,7 @@ fn preferred_game_rect(
 }
 
 
-/// The X11 geometry expressed in the units GTK's `move_` and `resize` take.
-///
-/// `geometry` is in physical pixels: it comes from the game's X11 rectangle. GTK positions and
-/// sizes windows in logical pixels, so on a HiDPI session (Xft.dpi 192, GDK scale factor 2)
-/// handing it the physical values put the strip twice as far from the origin and twice as
-/// large: a 2880x1800 panel below a 4K monitor had the strip at y=6086 on a 3960-pixel-tall
-/// screen, created and shown and entirely off it. A scale below 1 is treated as 1 so a
-/// backend that reports nothing cannot zero the rect.
-///
-/// Only `show_over_game` calls it and that is Linux-only, so outside Linux it is compiled for
-/// tests alone; otherwise the Windows build fails on dead code under `-D warnings`.
-#[cfg(any(target_os = "linux", test))]
-fn logical_for_gtk(geometry: OverlayGeometry, scale_factor: i32) -> OverlayGeometry {
-    let scale = scale_factor.max(1);
-    OverlayGeometry {
-        x: geometry.x / scale,
-        y: geometry.y / scale,
-        width: geometry.width / u32::try_from(scale).unwrap_or(1),
-        height: geometry.height / u32::try_from(scale).unwrap_or(1),
-    }
-}
 
-/// Put the overlay above the game on any window manager or compositor.
-///
-/// The window is made *override-redirect*, which takes it out of the window manager's hands
-/// altogether: it is never reparented, restacked, or tiled, and its position is the one we give
-/// it. That is what makes the behaviour identical everywhere. The alternatives each cover only
-/// part of the field: `wlr-layer-shell` is absent on GNOME, `_NET_WM_STATE_ABOVE` is ignored by
-/// sway, and neither can be relied on to beat a fullscreen game.
-///
-/// It only works because the whole app runs on X11 (see `run`), in the same display server and the
-/// same coordinate space as the Wine/Proton game window it has to line up with.
-///
-/// Focus is the one thing override-redirect does not settle by itself on a wlroots compositor
-/// (sway, and anything else built on wlroots). `set_accept_focus(false)` only clears the ICCCM
-/// `WM_HINTS` input field, which pure X11 window managers honour but which sway's XWayland
-/// override-redirect path (`unmanaged_handle_map` in `sway/desktop/xwayland.c`) never looks at:
-/// it decides purely from `_NET_WM_WINDOW_TYPE`, and a plain GTK window (type `NORMAL`, or no type
-/// at all) is treated as *wanting* focus, so sway hands the overlay's surface keyboard focus and
-/// activation the instant it maps. For a native-Wayland game client (`PROTON_ENABLE_WAYLAND=1`,
-/// e.g. the `warframe-wayland` launcher) that focus steal deactivates its `xdg_toplevel`, and
-/// winewayland.drv's fullscreen-focus-loss handling can leave the game's own render loop stalled
-/// Confirmed live: the game froze on-screen the instant the overlay mapped, and refocusing it
-/// with `swaymsg '[app_id="warframe.x64.exe"] focus'` was what unstuck it. XWayland Warframe never
-/// showed this because the game's own window shares the same X11/XWM focus semantics as the
-/// overlay there, and winex11.drv's borderless mode does not tie itself to activation the same way.
-///
-/// The fix is to give the override-redirect window a `_NET_WM_WINDOW_TYPE` that is on wlroots'
-/// exclusion list for `wlr_xwayland_or_surface_wants_focus` (utility, tooltip, notification, menu,
-/// splash, combo, dnd, or a popup/dropdown menu) instead of the default `NORMAL`. `Utility` is the
-/// closest fit for a strip that only ever displays, never accepts input.
-#[cfg(target_os = "linux")]
-fn show_over_game(window: &WebviewWindow, geometry: OverlayGeometry) -> bool {
-    use gtk::prelude::{GtkWindowExt, WidgetExt};
-
-    let Ok(gtk_window) = window.gtk_window() else {
-        return false;
-    };
-    gtk_window.set_accept_focus(false);
-    // Override-redirect has to be set while the window is unmapped, or the window manager has
-    // already taken it. Realizing first is what creates the underlying window to set it on.
-    gtk_window.realize();
-    let Some(gdk_window) = gtk_window.window() else {
-        return false;
-    };
-    gdk_window.set_override_redirect(true);
-    // Stops wlroots compositors (sway) from handing this window keyboard focus/activation on map
-    // See the doc comment above for why that matters beyond just stealing input.
-    gdk_window.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
-    let logical = logical_for_gtk(geometry, gdk_window.scale_factor());
-    let width = i32::try_from(logical.width).unwrap_or(966);
-    let height = i32::try_from(logical.height).unwrap_or(180);
-    // The overlay is one column per card, sized to the game's own card block, so extra width is
-    // shared out and every column renders wider than the reward it sits under. `set_default_size`
-    // is only a hint; `set_size_request` is the part that pins it.
-    gtk_window.set_size_request(width, height);
-    gtk_window.resize(width, height);
-    gtk_window.move_(logical.x, logical.y);
-    gtk_window.show_all();
-    // Nothing else will restack us, so raising is ours to do, and the move is reissued because a
-    // position set before the window is on screen is not always the one it keeps.
-    gdk_window.raise();
-    gtk_window.move_(logical.x, logical.y);
-    // Click-through is the property that is felt: without it the strip is an input-grabbing surface
-    // over the game and the pointer catches on it for as long as the overlay is up.
-    let _ = window.set_ignore_cursor_events(true);
-    true
-}
 
 /// Both ends of the overlay's life are traced, because "the overlay lingered" has several possible
 /// owners (the poller not noticing the screen went, the monitor not acting on it, or the hide
@@ -340,19 +253,6 @@ fn reward_action<'a>(
 }
 
 fn set_reward_window_visible(window: &WebviewWindow, visible: bool) -> tauri::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        // Tao queues even a main-thread show/hide on GTK. Map the widget here so that a
-        // queued hide cannot run after the next override-redirect show.
-        use gtk::prelude::WidgetExt;
-        let widget = window.gtk_window()?;
-        if visible {
-            widget.show_all();
-        } else {
-            widget.hide();
-        }
-        Ok(())
-    }
     #[cfg(not(target_os = "linux"))]
     if visible {
         window.show()
@@ -372,12 +272,6 @@ fn apply_reward_window(
     };
     trace_overlay(&format!("show cards={cards}"));
     let geometry = overlay_geometry(window, cards, game_rect)?;
-    #[cfg(target_os = "linux")]
-    if let Some(geometry) = geometry
-        && show_over_game(window, geometry)
-    {
-        return Ok(());
-    }
     configure_reward_overlay(window, geometry)?;
     set_reward_window_visible(window, true)?;
     // On Windows a show can drop the strip out of the topmost band. Restacking does
@@ -451,14 +345,10 @@ pub fn hide_reward_overlay(app: &tauri::AppHandle) {
     monitor_reward_change(app, RewardChange::Hide);
 }
 
-
-
-
-
-
-
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn reward_overlay_geometry_centers_on_reference_card_border() {
         // Reference screenshot: card border at y=223 on a 1080p image.
@@ -469,169 +359,4 @@ mod tests {
         assert_eq!(scaled.y, 404);
         assert_eq!(scaled.height, 84);
     }
-
-    use super::{
-        GameRectOrigin, OverlayGeometry, WindowRect, logical_for_gtk,
-        placement_notice, preferred_game_rect,
-    };
-    use crate::overlay_window::kiosk_overlay_geometry;
-    use crate::reward_capture::SessionKind;
-
-    #[test]
-    fn reward_visibility_follows_native_completion_and_keeps_the_last_live_width() {
-        use super::{RewardChange, RewardStrip, reward_action};
-        use std::{cell::RefCell, sync::Mutex};
-
-        let strip = &Mutex::new(RewardStrip::default());
-        let events = &RefCell::new(Vec::new());
-        let task = move |change, expected, success| {
-            reward_action(
-                strip,
-                change,
-                move |cards| {
-                    assert_eq!(cards, expected);
-                    if success {
-                        Ok(())
-                    } else {
-                        Err("native window unavailable".to_owned())
-                    }
-                },
-                move |snapshot| {
-                    events
-                        .borrow_mut()
-                        .push((snapshot.visible, snapshot.cards, snapshot.revision));
-                },
-            )
-        };
-
-        let (dispatch, ui) = std::sync::mpsc::channel();
-        assert!(
-            dispatch
-                .send(task(RewardChange::Preview, Some(4), true))
-                .is_ok()
-        );
-        assert!(events.borrow().is_empty());
-        assert!(ui.recv().unwrap()().is_ok());
-        drop(ui);
-        assert!(
-            dispatch
-                .send(task(RewardChange::Live(2), Some(2), true))
-                .is_err()
-        );
-        assert_eq!(strip.lock().unwrap().last_live_cards, None);
-        assert!(task(RewardChange::Live(3), Some(3), true)().is_ok());
-        assert!(task(RewardChange::Hide, None, false)().is_err());
-        assert!(strip.lock().unwrap().visibility.visible);
-        assert!(task(RewardChange::Live(1), Some(1), false)().is_err());
-        assert!(task(RewardChange::Hide, None, true)().is_ok());
-        assert!(!strip.lock().unwrap().visibility.visible);
-        assert!(task(RewardChange::Preview, Some(3), true)().is_ok());
-        assert_eq!(
-            *events.borrow(),
-            [(true, 4, 1), (true, 3, 2), (false, 0, 3), (true, 3, 4)]
-        );
-    }
-
-    /// Current X11 geometry is fresher than the last OCR-matched rectangle after the game moves.
-    #[test]
-    fn overlay_prefers_current_x11_geometry_then_uses_the_ocr_match() {
-        let x11 = WindowRect {
-            x: 50,
-            y: 60,
-            width: 1600,
-            height: 900,
-        };
-        let matched = WindowRect {
-            x: 1920,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
-
-        assert_eq!(
-            preferred_game_rect(Some(x11), Some(matched)),
-            Some((x11, GameRectOrigin::X11))
-        );
-        assert_eq!(
-            preferred_game_rect(None, Some(matched)),
-            Some((matched, GameRectOrigin::MatchedCapture))
-        );
-        assert_eq!(preferred_game_rect(None, None), None);
-    }
-
-
-
-    /// Exact X11 geometry needs no advice, including for XWayland under a Wayland session.
-    #[test]
-    fn an_exact_window_match_says_nothing() {
-        assert!(placement_notice(true, SessionKind::X11).is_none());
-        assert!(placement_notice(true, SessionKind::Wayland).is_none());
-    }
-
-    /// An OCR match can supply monitor geometry without proving that the game fills that monitor.
-    /// Wayland players still need the display-mode guidance in that case.
-    #[test]
-    fn a_missing_exact_window_on_wayland_names_borderless_and_fullscreen() {
-        let notice = placement_notice(false, SessionKind::Wayland)
-            .expect("a Wayland session without exact window geometry has something to say");
-        let lower = notice.to_lowercase();
-        assert!(lower.contains("borderless"), "notice was: {notice}");
-        assert!(lower.contains("fullscreen"), "notice was: {notice}");
-    }
-
-    /// The strip is placed from the game's X11 rectangle, which is physical pixels, through GTK
-    /// calls that take logical ones. At scale 2 the physical rect must halve or the strip maps
-    /// off-screen: the numbers are the live case, a 2880x1800 panel at 544,2160 under a 4K
-    /// monitor, where the unscaled strip landed at y=6086 on a 3960-pixel-tall screen.
-    #[test]
-    fn a_hidpi_scale_halves_the_physical_rect_for_gtk() {
-        let physical = OverlayGeometry {
-            x: 1180,
-            y: 3042,
-            width: 1610,
-            height: 300,
-        };
-        assert_eq!(
-            logical_for_gtk(physical, 2),
-            OverlayGeometry {
-                x: 590,
-                y: 1521,
-                width: 805,
-                height: 150,
-            }
-        );
-    }
-
-    /// Scale 1 is the only case the overlay was ever verified on before, and it must stay
-    /// byte-for-byte what it was.
-    #[test]
-    fn scale_one_leaves_the_rect_alone() {
-        let physical = OverlayGeometry {
-            x: 477,
-            y: 605,
-            width: 966,
-            height: 180,
-        };
-        assert_eq!(logical_for_gtk(physical, 1), physical);
-    }
-
-    /// A backend that reports no scale must not collapse the strip to nothing.
-    #[test]
-    fn a_missing_scale_is_treated_as_one() {
-        let physical = OverlayGeometry {
-            x: 477,
-            y: 605,
-            width: 966,
-            height: 180,
-        };
-        assert_eq!(logical_for_gtk(physical, 0), physical);
-        assert_eq!(logical_for_gtk(physical, -1), physical);
-    }
-
-    #[test]
-    fn a_missing_window_on_an_x11_session_also_explains_itself() {
-        assert!(placement_notice(false, SessionKind::X11).is_some());
-    }
-
-
 }

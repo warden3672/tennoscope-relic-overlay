@@ -9,24 +9,17 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 use app_core::{AcquisitionPort, AppCore, AppView};
 use atomicwrites::{AtomicFile, OverwriteBehavior};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
-use warframe_acquisition::{
-    CollectionPriceCache,
-    MarketPriceCache, RelicsRunHttp, dump_is_current, latest_dump,
-};
+use warframe_acquisition::MarketPriceCache;
 
-#[cfg(windows)]
-use warframe_acquisition::WindowsProc as GameMemory;
 
 mod access;
-#[cfg(target_os = "linux")]
-pub mod linux_renderer;
 mod monitor;
 mod overlay_window;
 mod preferences;
@@ -55,11 +48,7 @@ pub use reward_recognition::{
     FailureTrace, RecognitionTiming, RecognitionUpdate, RecognizedRewards, RewardPublication,
     RewardRecognition,
 };
-pub use reward_source::{
-    BoundMemoryRewardSource, CardCandidates, LiveMemoryRewardState, MemoryRewardSource,
-    RewardChoiceSet, RewardChoiceSource, RewardSourceCoordinator, RewardSourceDiagnostic,
-    RewardSourceResult, VisualRewardSource,
-};
+pub use reward_source::{CardCandidates, VisualRewardSource};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SetupStatus {
@@ -221,9 +210,9 @@ pub struct LocalPaths {
 
 pub fn resolve_local_paths(app_data: &Path) -> LocalPaths {
     LocalPaths {
-        setup: app_data.join("tennoscope-setup.json"),
-        database: app_data.join("tennoscope.sqlite3"),
-        preferences: app_data.join("tennoscope-preferences.json"),
+        setup: app_data.join("relic-values-setup.json"),
+        database: app_data.join("relic-values.sqlite3"),
+        preferences: app_data.join("relic-values-preferences.json"),
     }
 }
 
@@ -298,15 +287,6 @@ fn current_setup_status(stored: SetupStatus, game_running: bool) -> SetupStatus 
     };
     if game_running {
         input.x11_game_window = reward_capture::x11_game_window_available();
-        #[cfg(target_os = "linux")]
-        if !input.x11_game_window {
-            input.wlroots_available = reward_capture::direct::available();
-            input.kwin_available =
-                !input.wlroots_available && reward_capture::kwin::available_cached();
-            input.portal_session_live = !input.wlroots_available
-                && !input.kwin_available
-                && reward_capture::portal::PortalCapture::has_live_session();
-        }
     }
     SetupStatus {
         desktop_capture_action_available: stored
@@ -322,57 +302,6 @@ pub fn contains_inventory_sync_trigger(bytes: &[u8]) -> bool {
         line.windows(b"Inventory sync done".len())
             .any(|window| window == b"Inventory sync done")
     })
-}
-
-/// The presence socket and the two answers that only mean anything beside it: whether presence is
-/// following the game reader, and what the socket was last asked to hold.
-///
-/// Kept together because no caller has ever wanted one without the others: a status change is a
-/// socket write and a new `wanted` in the same breath, and going offline is all three at once.
-#[derive(Default)]
-struct PresenceHold {
-    /// Open only while a status is being held. Dropping it is how this application goes offline:
-    /// warframe.market has no settable `offline`, and a client that stays connected claiming
-    /// `invisible` is still a client the server counts as connected.
-    link: Option<warframe_status::StatusLink>,
-    /// Whether presence follows the game reader rather than a choice the player made.
-    automatic: bool,
-    /// What the socket was last asked to hold. Kept beside the link rather than read back off it:
-    /// the link reports only what the server has confirmed, and that is `None` for the first
-    /// moment of every connection.
-    wanted: Option<warframe_status::Presence>,
-}
-
-impl PresenceHold {
-
-    /// Whether presence tracks the game reader, and so has to be re-derived rather than only set
-    /// when the player presses something.
-    fn is_automatic(&self) -> bool {
-        self.automatic
-    }
-
-    /// Move an automatic hold onto `derived`, which the caller read off the game reader. A no-op
-    /// when the socket is already holding it, so a poll that changes nothing writes nothing.
-    fn follow_reader(&mut self, derived: warframe_status::Presence) {
-        if !self.automatic || self.wanted == Some(derived) {
-            return;
-        }
-        self.wanted = Some(derived);
-        if let Some(link) = &self.link {
-            link.set(derived);
-        }
-    }
-
-
-    /// What other players see, which is the server's answer rather than the request that was made.
-    fn view(&self) -> app_core::PresenceView {
-        app_core::PresenceView {
-            status: self.link.as_ref().and_then(|link| link.committed()),
-            wanted: self.wanted,
-            auto: self.automatic,
-        }
-    }
-
 }
 
 /// Whether an inventory refresh may start, which is one question with two reasons to answer no:
@@ -434,7 +363,6 @@ struct Runtime {
     // fetched two runs ago is one this run does not have to make. Shared with the collection, so
     // a pool warmed mid-mission also prices those items in the browser.
     live_prices: MarketPriceCache,
-    presence: PresenceHold,
 }
 
 fn capability_authorized(
@@ -454,13 +382,13 @@ type SharedRuntime = Arc<Mutex<Runtime>>;
 async fn get_view(state: State<'_, SharedRuntime>) -> Result<AppView, String> {
     let shared = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        let mut runtime = shared
+        let runtime = shared
             .lock()
             .map_err(|_| "application state is unavailable".to_owned())?;
-        // The socket commits a status some milliseconds after it is asked to, on its own thread.
-        // Reading it here means the switch settles on the next poll the frontend already makes,
-        // rather than needing an event channel of its own for one field.
-        publish_presence(&mut runtime)
+        runtime
+            .core
+            .current_view()
+            .map_err(|_| "application view is unavailable".to_owned())
     })
     .await
     .map_err(|_| "application view task failed".to_owned())?
@@ -469,39 +397,6 @@ async fn get_view(state: State<'_, SharedRuntime>) -> Result<AppView, String> {
 
 
 
-
-/// ponytail: the game reader's own health, mapped straight across. `ready` means the process is
-/// open, which is as much as this application currently knows. The upgrade is EE.log activity,
-/// which is also what would let the `activity` object the API accepts be filled in.
-fn auto_presence(runtime: &Runtime) -> warframe_status::Presence {
-    let ready = runtime
-        .core
-        .current_view()
-        .is_ok_and(|view| view.health().game_reader().state() == app_core::HealthState::Ready);
-    if ready {
-        warframe_status::Presence::Ingame
-    } else {
-        warframe_status::Presence::Online
-    }
-}
-
-/// Copy what the socket says onto the view. Read rather than assumed: the switch shows what other
-/// players see, which is the server's answer and not the request that was made.
-///
-/// Automatic mode is re-derived here rather than only when it is switched on. It maps the game
-/// reader's state, and that state changes on its own. Computing it once at the press would mean
-/// "follow the game" stopped following the moment Warframe was launched.
-fn publish_presence(runtime: &mut Runtime) -> Result<AppView, String> {
-    if runtime.presence.is_automatic() {
-        let derived = auto_presence(runtime);
-        runtime.presence.follow_reader(derived);
-    }
-    let presence = runtime.presence.view();
-    runtime
-        .core
-        .set_presence(presence)
-        .map_err(|_| "application view is unavailable".to_owned())
-}
 
 #[tauri::command]
 async fn get_setup_status(state: State<'_, SharedRuntime>) -> Result<SetupStatus, String> {
@@ -688,9 +583,6 @@ async fn set_access_mode(
     })
     .await
     .map_err(|_| "setup task failed".to_owned())?;
-    if result.is_ok() && access_mode == AccessMode::Full {
-        start_collection_prices(shared);
-    }
     result
 }
 
@@ -718,31 +610,6 @@ async fn authorize_screen_capture(
         Err("desktop capture is unavailable".to_owned())
     }
 
-    #[cfg(target_os = "linux")]
-    {
-        tauri::async_runtime::spawn_blocking(reward_capture::portal::PortalCapture::authorize)
-            .await
-            .map_err(|_| "desktop capture task failed".to_owned())?
-            .map_err(str::to_owned)?;
-        // Portal authorization is an awaited system interaction. A downgrade can begin while the
-        // chooser is open, so the permission checked before it is not authority to retain the
-        // session afterward. Fail closed and retire the session the handshake just installed.
-        let capture_still_permitted = {
-            let runtime = state
-                .inner()
-                .lock()
-                .map_err(|_| "application state is unavailable".to_owned())?;
-            capability_authorized(&runtime.setup, &runtime.transition, |policy| {
-                policy.capture_screen
-            })
-        };
-        if !capture_still_permitted {
-            let _ = reward_capture::portal::PortalCapture::close();
-            return Err("screen capture requires Overlay or Full access mode".to_owned());
-        }
-
-        get_setup_status(state.clone()).await
-    }
 }
 
 
@@ -790,7 +657,6 @@ fn initialize_runtime(app: &AppHandle) -> Result<SharedRuntime, Box<dyn std::err
         game_running: false,
         last_ee_log_path: None,
         live_prices,
-        presence: PresenceHold::default(),
     })))
 }
 
@@ -820,63 +686,6 @@ fn initialize_runtime(app: &AppHandle) -> Result<SharedRuntime, Box<dyn std::err
 /// under one hold of it. Folding in a table read *before* the download would silently erase any
 /// price a page refresh landed while it was in flight (prices the player has already paid
 /// requests for), and erase them from disk as well as memory. Do not reorder these.
-fn start_collection_prices(shared: SharedRuntime) {
-    std::thread::spawn(move || {
-        let Some(app_data) = shared.lock().ok().map(|runtime| runtime.app_data.clone()) else {
-            return;
-        };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs())
-            .unwrap_or_default();
-        let cache = CollectionPriceCache::new(&app_data);
-        let cached = cache.load_cached();
-        if let Some(table) = cached.as_ref() {
-            if let Ok(mut runtime) = shared.lock() {
-                let priced = table.len();
-                let date = table.dump_date().to_owned();
-                runtime.core.set_collection_prices(Arc::new(table.clone()));
-                let _ = runtime.core.record_collection_prices_ready(priced, date);
-            }
-        }
-        if !cached
-            .as_ref()
-            .is_some_and(|table| dump_is_current(table.dump_date(), now))
-        {
-            let Some(source) = RelicsRunHttp::new() else {
-                return;
-            };
-            // Seconds of network, outside the lock.
-            let Ok(mut table) = latest_dump(&source, now) else {
-                // A dump that could not be read and a disk that could not be written are different
-                // problems with different fixes, and only one of them is warframe.market's.
-                if let Ok(mut runtime) = shared.lock() {
-                    let _ = runtime.core.record_collection_prices_degraded(
-                        "No warframe.market price dump could be read",
-                    );
-                }
-                return;
-            };
-            let Ok(mut runtime) = shared.lock() else {
-                return;
-            };
-            // The current table, not `cached`: anything checked during the download is in here.
-            if let Some(current) = runtime.core.collection_prices() {
-                table.adopt(&current);
-            }
-            let stored = cache.store_table(&table);
-            let priced = table.len();
-            let date = table.dump_date().to_owned();
-            runtime.core.set_collection_prices(Arc::new(table));
-            let _ = match stored {
-                Ok(()) => runtime.core.record_collection_prices_ready(priced, date),
-                Err(_) => runtime.core.record_collection_prices_degraded(
-                    "Prices loaded but could not be saved for the next start",
-                ),
-            };
-        }
-    });
-}
 
 
 
@@ -901,23 +710,6 @@ pub fn run() {
             );
             default_hook(info);
         }));
-    }
-    // Run the whole app on X11, including under Wayland. The game is a Wine/Proton client and so is
-    // always an X11 window, and X11 is the only display server that will tell a program where
-    // another application's window is, or let it place a window above that application's fullscreen
-    // surface. Wayland exposes neither by design: `wlr-layer-shell` covers the second half but is
-    // absent on GNOME, and no protocol covers the first. Sharing the game's display server is what
-    // makes the overlay land in the right place on every window manager rather than on some of them.
-    //
-    // Left alone if there is no X server to run on, so a session without one still gets the app
-    // itself; only the overlay degrades.
-    //
-    // This puts the *main* window on XWayland too, which a compositor doing fractional
-    // scaling will render blurry. Split the overlay into its own X11 process if that ever matters
-    // more than having one.
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("DISPLAY").is_some() {
-        gtk::gdk::set_allowed_backends("x11");
     }
     let builder = tauri::Builder::default();
     builder
@@ -948,7 +740,7 @@ pub fn run() {
             // per rotated file a stable session of hours would otherwise keep just the last
             // minutes of history, the very window the report block exists to serve.
             let file = tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
-                file_name: Some("tennoscope.log".to_owned()),
+                file_name: Some("relic-values.log".to_owned()),
             });
             let mut targets = vec![if cfg!(debug_assertions) {
                 file
@@ -974,10 +766,9 @@ pub fn run() {
                     // the cards actually read. `tennoscope` stays because the binary logs under it.
                     .level(log::LevelFilter::Info)
                     .level_for("app_lib", log::LevelFilter::Debug)
-                    .level_for("tennoscope", log::LevelFilter::Debug)
+                    .level_for("relic-values", log::LevelFilter::Debug)
                     .level_for("app_core", log::LevelFilter::Debug)
                     .level_for("warframe_acquisition", log::LevelFilter::Debug)
-                    .level_for("warframe_market", log::LevelFilter::Debug)
                     .max_file_size(5 * 1024 * 1024)
                     .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(3))
                     .targets(targets)
@@ -996,9 +787,6 @@ pub fn run() {
             app.manage(runtime);
             // The kiosk window's whole IPC surface: `get_kiosk_view` pulls whatever the poller
             if let Some(access_mode) = startup.access_mode {
-                if access_mode == AccessMode::Full {
-                    start_collection_prices(Arc::clone(app.state::<SharedRuntime>().inner()));
-                }
                 // The stored mode is installed here without a transition, so the switch a
                 // transition would throw is thrown here.
                 {

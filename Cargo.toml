@@ -5,8 +5,6 @@ members = [
   "crates/local-store",
   "crates/warframe-acquisition",
   "crates/warframe-domain",
-  "crates/warframe-market",
-  "crates/warframe-status",
   "crates/win-capture",
 ]
 resolver = "2"
